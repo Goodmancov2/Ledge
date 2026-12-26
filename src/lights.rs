@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -15,10 +15,88 @@ type Rgb = [u8; 3];
 type Done = Box<dyn FnOnce(bool) + Send>;
 
 pub enum Want {
-    /// One to five colours, spread from left to right, and the seconds it takes to get there.
-    Show(Vec<Rgb>, f32),
+    /// One to five colours, spread from left to right, the seconds it takes to get there, and how they move.
+    Show(Vec<Rgb>, f32, Option<Motion>),
     /// Hands the lights back to the mode picked in the monitor's own menu.
     Monitor,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Way {
+    /// The colours glide sideways.
+    Drift,
+    /// A band of light crosses from left to right.
+    Wave,
+    /// All lamps grow dim and bright together.
+    Breathe,
+    /// Every lamp wavers by itself, like a fire.
+    Flicker,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Motion {
+    way: Way,
+    /// From 0 to 100. 50 is the normal speed, and the ends are four times slower and faster.
+    speed: u8,
+}
+
+impl Motion {
+    fn from(m: &Value) -> Option<Motion> {
+        Some(Motion { way: serde_json::from_value(m["way"].clone()).ok()?, speed: m["speed"].as_u64().unwrap_or(50).min(100) as u8 })
+    }
+
+    fn rate(&self) -> f32 {
+        let r = 4f32.powf((self.speed as f32 - 50.0) / 50.0);
+        // Never close to the three flashes a second that can be harmful.
+        if self.way == Way::Flicker { r.min(2.0) } else { r }
+    }
+
+    /// The lamps after `t` seconds at normal speed. The plugin's page and the Evnia Lights app draw the same.
+    fn lamps(&self, c: &[Rgb], at: &[f32], t: f32) -> Vec<Rgb> {
+        let still = spread(c, at);
+        let scale = |c: Rgb, k: f32| c.map(|x| (x as f32 * k).round() as u8);
+        match self.way {
+            Way::Drift => {
+                let round = around(c);
+                at.iter().map(|x| { let p = (x * 0.5 - t / 16.0).rem_euclid(1.0) * round.len() as f32; let i = p as usize % round.len(); mix(round[i], round[(i + 1) % round.len()], p.fract()) }).collect()
+            }
+            Way::Wave => {
+                let head = (t / 5.0).fract() * 1.8 - 0.4;
+                still.into_iter().zip(at).map(|(c, x)| scale(c, 0.2 + 0.8 * (-((x - head) / 0.2).powi(2)).exp())).collect()
+            }
+            Way::Breathe => {
+                let k = 0.6 + 0.4 * (t / 6.0 * std::f32::consts::TAU).cos();
+                still.into_iter().map(|c| scale(c, k)).collect()
+            }
+            Way::Flicker => {
+                let noise = |i: usize, n: i64| { let s = ((i as f32) * 12.9898 + (n.rem_euclid(4096)) as f32 * 78.233).sin() * 437.585; s - s.floor() };
+                let (n, f) = (t * 1.5, (t * 1.5).fract());
+                let f = f * f * (3.0 - 2.0 * f);
+                still.into_iter().enumerate().map(|(i, c)| { let (a, b) = (noise(i, n as i64), noise(i, n as i64 + 1)); scale(c, 0.45 + 0.55 * (a + (b - a) * f)) }).collect()
+            }
+        }
+    }
+}
+
+/// Colours that come back to where they began. One colour gets its neighbours, and white gets shade.
+fn around(c: &[Rgb]) -> Vec<Rgb> {
+    let [one] = c else { return if c.len() == 2 { c.to_vec() } else { c.iter().chain(c[1..c.len() - 1].iter().rev()).copied().collect() } };
+    let [r, g, b] = *one;
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    if (max - min) as u32 * 5 < max as u32 {
+        return vec![*one, one.map(|x| (x as f32 * 0.35).round() as u8)];
+    }
+    // A step towards the next and the last of the three lights in the lamp.
+    vec![*one, mix(*one, [g, b, r], 0.35), *one, mix(*one, [b, r, g], 0.35)]
+}
+
+/// Movement that goes on when the plugin isn't on show.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Moving {
+    /// With the brightness in them.
+    colours: Vec<Rgb>,
+    motion: Motion,
 }
 
 /// Lights that take their colours from the song's artwork.
@@ -29,16 +107,20 @@ pub struct Follow {
     fade: f32,
     /// Go on when the plugin isn't on show.
     keep: bool,
+    #[serde(default)]
+    motion: Option<Motion>,
 }
 
 impl Follow {
     fn from(m: &Value) -> Follow {
-        Follow { level: m["level"].as_u64().unwrap_or(100).min(100) as u8, fade: m["fade"].as_f64().unwrap_or(2.0).clamp(0.0, 10.0) as f32, keep: m["keep"] == true }
+        Follow { level: m["level"].as_u64().unwrap_or(100).min(100) as u8, fade: m["fade"].as_f64().unwrap_or(2.0).clamp(0.0, 10.0) as f32, keep: m["keep"] == true, motion: Motion::from(&m["move"]) }
     }
 }
 
 thread_local! {
     static ART: RefCell<Vec<Rgb>> = const { RefCell::new(vec![]) };
+    /// The colours of a movement that ends when the plugin is no longer on show.
+    static UNTIL_CLOSED: RefCell<Option<Vec<Rgb>>> = const { RefCell::new(None) };
 }
 
 // ---------- what a plugin may ask
@@ -68,36 +150,82 @@ const LOST: &str = "The monitor’s lights aren’t connected";
 
 pub fn asked(m: &Value, reply: impl FnOnce(Result<String, String>) + Send + 'static) {
     let level = m["level"].as_u64().unwrap_or(100).min(100) as u8;
+    let motion = Motion::from(&m["move"]);
+    let mut moving = None;
     let (want, follow, says) = match m["do"].as_str().unwrap_or("") {
         "show" => match colours(&m["v"]) {
-            Some(c) => (Want::Show(dim(&c, level), QUICK), None, Value::Null),
+            Some(c) => {
+                let colours = dim(&c, level);
+                moving = motion.filter(|_| m["keep"] == true).map(|motion| Moving { colours: colours.clone(), motion });
+                (Want::Show(colours, QUICK, motion), None, Value::Null)
+            }
             None => return reply(Err("Those colours can't be read".into())),
         },
         "monitor" => (Want::Monitor, None, Value::Null),
         "album" => {
             let f = Follow::from(m);
             let c = ART.with_borrow(|a| a.clone());
-            set_follow(Some(f));
+            set_follow(Some(f), None);
             if c.is_empty() {
                 return reply(Ok("[]".into()));
             }
-            (Want::Show(dim(&c, level), QUICK), Some(f), hexes(&c))
+            (Want::Show(dim(&c, level), QUICK, motion), Some(f), hexes(&c))
         }
         _ => return reply(Err("Lights can't do that".into())),
     };
-    set_follow(follow);
+    set_follow(follow, moving);
+    if motion.is_some() && app_moves() {
+        // It gets the same settings, and two would pull the lamps back and forth.
+        return reply(Ok(says.to_string()));
+    }
+    let ends = match &want { Want::Show(c, _, Some(_)) if m["keep"] != true => Some(c.clone()), _ => None };
+    UNTIL_CLOSED.set(ends);
     send(want, Some(Box::new(move |ok| crate::on_main(move || reply(if ok { Ok(says.to_string()) } else { Err(LOST.into()) })))));
 }
 
-fn set_follow(f: Option<Follow>) {
-    if crate::st(|s| std::mem::replace(&mut s.saved.lights, f) != f) {
+fn set_follow(f: Option<Follow>, m: Option<Moving>) {
+    if crate::st(|s| {
+        let new = s.saved.lights != f || s.saved.moving != m;
+        (s.saved.lights, s.saved.moving) = (f, m);
+        new
+    }) {
         crate::save();
+    }
+}
+
+/// The plugin isn't on show any more, so nothing may keep running for it unless that was asked for.
+pub fn closed() {
+    if let Some(c) = UNTIL_CLOSED.take() {
+        send(Want::Show(c, 1.0, None), None);
+    }
+}
+
+/// Ledge has just started: a movement that should go on does.
+pub fn resume() {
+    if let Some(m) = crate::st(|s| s.saved.moving.clone()).filter(|_| !app_moves()) {
+        send(Want::Show(m.colours, QUICK, Some(m.motion)), None);
+    }
+}
+
+/// Ledge quits. Lamps stay as they are, so they shouldn't stop halfway through a movement.
+pub fn quit() {
+    let now = UNTIL_CLOSED.take().or_else(|| crate::st(|s| s.saved.moving.clone()).map(|m| m.colours));
+    if let Some(c) = now.filter(|_| !app_moves()) {
+        let (to, from) = channel();
+        send(Want::Show(c, 0.0, None), Some(Box::new(move |_| { let _ = to.send(()); })));
+        let _ = from.recv_timeout(Duration::from_millis(400));
     }
 }
 
 /// The Evnia Lights app changed the plugin's settings.
 pub fn synced(m: &Value) {
-    set_follow((m["mode"] == "album").then(|| Follow::from(m)));
+    // Its own way of writing the movement down, which is also the page's.
+    let mut m = m.clone();
+    m["move"] = if m["moves"] == true { json!({ "way": m["way"], "speed": m["speed"] }) } else { Value::Null };
+    let moving = (m["mode"] == "color" && m["keep"] == true)
+        .then(|| Some(Moving { colours: dim(&colours(&m["colors"])?, m["level"].as_u64().unwrap_or(100).min(100) as u8), motion: Motion::from(&m["move"])? }))
+        .flatten();
+    set_follow((m["mode"] == "album").then(|| Follow::from(&m)), moving);
 }
 
 /// While that app runs, it follows the songs, so the two don't fade against each other.
@@ -105,9 +233,18 @@ fn app_runs() -> bool {
     !objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!("io.github.goodmancov2.evnia-lights")).is_empty()
 }
 
+/// Version 1.1 of that app was the first that moves the colours.
+fn app_moves() -> bool {
+    objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!("io.github.goodmancov2.evnia-lights")).iter().any(|a| {
+        let v = a.bundleURL().and_then(|u| NSBundle::bundleWithURL(&u)).and_then(|b| b.objectForInfoDictionaryKey(ns_string!("CFBundleShortVersionString"))).and_then(|v| v.downcast::<NSString>().ok());
+        v.is_some_and(|v| !v.to_string().starts_with("1.0"))
+    })
+}
+
 /// The plugin was removed: the monitor gets its lights back.
 pub fn release() {
-    set_follow(None);
+    set_follow(None, None);
+    UNTIL_CLOSED.set(None);
     send(Want::Monitor, None);
 }
 
@@ -120,7 +257,9 @@ pub fn art(uri: &str) {
     }
     let on_show = crate::plugins::lights_on_show();
     if let Some(f) = crate::st(|s| s.saved.lights).filter(|f| (on_show || f.keep && crate::plugins::has_lights()) && !app_runs()) {
-        send(Want::Show(dim(&c, f.level), f.fade), None);
+        let to = dim(&c, f.level);
+        UNTIL_CLOSED.set((f.motion.is_some() && !f.keep).then(|| to.clone()));
+        send(Want::Show(to, f.fade, f.motion), None);
     }
     if on_show {
         crate::plugins::tell_album(&hexes(&c));
@@ -218,6 +357,8 @@ fn send(w: Want, done: Option<Done>) {
 /// Only the newest wish counts: dragging a slider makes them faster than the lamps can follow.
 fn work(from: Receiver<(Want, Option<Done>)>) {
     let mut now: Option<Vec<Rgb>> = None;
+    // Where the movement is, so changing its speed or colours doesn't start it over.
+    let mut t = 0f32;
     let mut next = from.recv().ok();
     while let Some((mut want, done)) = next.take() {
         let mut waiting: Vec<Done> = done.into_iter().collect();
@@ -225,36 +366,62 @@ fn work(from: Receiver<(Want, Option<Done>)>) {
             want = w;
             waiting.extend(d);
         }
-        let ok = autoreleasepool(|_| {
-            let Some(d) = Device::open() else { now = None; return false };
-            let Want::Show(c, fade) = want else { now = None; return d.set(&[6, 1]) };
-            let Some(at) = d.lamps() else { return false };
-            let (to, t0) = (spread(&c, &at), Instant::now());
+        let mut lost = false;
+        autoreleasepool(|_| {
+            let mut answer = |ok| waiting.drain(..).for_each(|d| d(ok));
+            let Some(d) = Device::open() else { now = None; lost = true; return answer(false) };
+            let Want::Show(c, fade, motion) = &want else { now = None; return answer(d.set(&[6, 1])) };
+            let Some(at) = d.lamps().filter(|_| d.set(&[6, 0])) else { now = None; lost = true; return answer(false) };
+            let (still, t0) = (spread(c, &at), Instant::now());
             // After the monitor was in charge there is no known colour to fade from.
-            let start = now.take().filter(|n| n.len() == to.len());
-            if !d.set(&[6, 0]) {
-                return false;
-            }
+            let start = now.take().filter(|n| n.len() == at.len());
+            let (mut last, mut looked) = (t0, t0);
             loop {
-                let k = if start.is_some() && fade > 0.0 { (t0.elapsed().as_secs_f32() / fade).min(1.0) } else { 1.0 };
-                let at: Vec<Rgb> = start.as_ref().map_or(to.clone(), |s| s.iter().zip(&to).map(|(a, b)| mix(*a, *b, k)).collect());
-                if !frame(&at).iter().all(|r| d.set(r)) {
-                    return false;
+                let k = if start.is_some() && *fade > 0.0 { (t0.elapsed().as_secs_f32() / fade).min(1.0) } else { 1.0 };
+                if let Some(m) = motion {
+                    // Capped, so nothing jumps after the Mac slept.
+                    t = (t + last.elapsed().as_secs_f32().min(0.1) * m.rate()) % 9600.0;
                 }
-                now = Some(at);
-                std::thread::sleep(Duration::from_millis(20));
-                if k >= 1.0 {
-                    return true;
+                last = Instant::now();
+                let to = motion.map_or_else(|| still.clone(), |m| m.lamps(c, &at, t));
+                let lamps: Vec<Rgb> = start.as_ref().filter(|_| k < 1.0).map_or(to.clone(), |s| s.iter().zip(&to).map(|(a, b)| mix(*a, *b, k)).collect());
+                if !frame(&lamps).iter().all(|r| d.set(r)) {
+                    lost = true;
+                    return answer(false);
+                }
+                now = Some(lamps);
+                // Something that moves never gets to the end, so the answer goes out once it is under way.
+                if motion.is_some() {
+                    answer(true);
+                }
+                std::thread::sleep(Duration::from_millis(if k < 1.0 { 20 } else { 33 }));
+                if motion.is_none() && k >= 1.0 {
+                    return answer(true);
                 }
                 if let Ok(n) = from.try_recv() {
                     next = Some(n);
-                    return true;
+                    return answer(true);
+                }
+                // The app was opened meanwhile, and moves them itself.
+                if motion.is_some() && looked.elapsed().as_secs() >= 2 {
+                    looked = Instant::now();
+                    if app_moves() {
+                        now = None;
+                        return;
+                    }
                 }
             }
         });
-        waiting.into_iter().for_each(|d| d(ok));
         if next.is_none() {
-            next = from.recv().ok();
+            // A movement carries on when the monitor comes back.
+            next = match &want {
+                Want::Show(c, f, Some(m)) if lost => match from.recv_timeout(Duration::from_secs(5)) {
+                    Ok(n) => Some(n),
+                    Err(RecvTimeoutError::Timeout) => Some((Want::Show(c.clone(), *f, Some(*m)), None)),
+                    Err(_) => None,
+                },
+                _ => from.recv().ok(),
+            };
         }
     }
 }
@@ -380,15 +547,58 @@ mod tests {
     #[ignore]
     fn fades_on_the_real_monitor() {
         let sleep = |ms| std::thread::sleep(Duration::from_millis(ms));
-        send(Want::Show(vec![[200, 0, 0]], 0.0), None);
+        send(Want::Show(vec![[200, 0, 0]], 0.0, None), None);
         sleep(500);
         let d = Device::open().expect("the monitor");
-        send(Want::Show(vec![[0, 0, 200]], 2.0), None);
+        send(Want::Show(vec![[0, 0, 200]], 2.0, None), None);
         let seen: Vec<u8> = (0..6).map(|_| { sleep(400); d.get(4).map_or(0, |b| b[21]) }).collect();
         println!("blue: {seen:?}");
         send(Want::Monitor, None);
         sleep(200);
         assert!(seen.is_sorted() && (20..70).contains(&seen[0]) && seen[5] == 200, "{seen:?}");
+    }
+
+    /// Needs the monitor: cargo test moves_on_the_real -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn moves_on_the_real_monitor() {
+        for way in [Way::Drift, Way::Wave, Way::Breathe, Way::Flicker] {
+            let (to, done) = channel();
+            send(Want::Show(vec![[255, 45, 85], [255, 122, 0], [255, 196, 0]], 0.3, Some(Motion { way, speed: 70 })), Some(Box::new(move |ok| { let _ = to.send(ok); })));
+            assert_eq!(done.recv_timeout(Duration::from_secs(2)), Ok(true));
+            let d = Device::open().expect("the monitor");
+            let seen: Vec<[u8; 3]> = (0..8).map(|_| { std::thread::sleep(Duration::from_millis(350)); d.get(4).map_or([0; 3], |b| b[19..22].try_into().unwrap()) }).collect();
+            println!("{way:?}: {seen:?}");
+        }
+        send(Want::Show(vec![[255, 45, 85], [255, 122, 0], [255, 196, 0]], 0.5, None), None);
+        std::thread::sleep(Duration::from_millis(700));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    #[test]
+    fn movement() {
+        let at: Vec<f32> = (0..34).map(|i| i as f32 / 33.0).collect();
+        let c = [[255, 45, 85], [255, 122, 0], [255, 196, 0]];
+        for way in [Way::Drift, Way::Wave, Way::Breathe, Way::Flicker] {
+            let m = Motion { way, speed: 100 };
+            assert!(m.rate() <= 4.0);
+            let mut seen = m.lamps(&c, &at, 0.0);
+            let (first, mut most) = (seen.clone(), 0);
+            // A minute at full speed: no lamp ever jumps from one picture to the next.
+            for i in 1..1800 {
+                let l = m.lamps(&c, &at, i as f32 * 0.033 * m.rate());
+                most = most.max(l.iter().zip(&seen).flat_map(|(a, b)| (0..3).map(move |i| a[i].abs_diff(b[i]))).max().unwrap());
+                seen = l;
+            }
+            assert!(most < 60 && first != m.lamps(&c, &at, 1.0), "{way:?} {most}");
+            for one in [[[255, 26, 16]], [[255, 255, 255]]] {
+                assert_ne!(m.lamps(&one, &at, 0.0), m.lamps(&one, &at, 1.3), "{way:?} shows with one colour");
+            }
+        }
+        assert_eq!(Motion::from(&json!({"way": "drift", "speed": 900})), Some(Motion { way: Way::Drift, speed: 100 }));
+        assert!(Motion::from(&json!({"way": "strobe"})).is_none() && Motion::from(&Value::Null).is_none());
+        // Settings saved by 0.8 still load.
+        assert!(serde_json::from_str::<Follow>(r#"{"level":80,"fade":2.0,"keep":true}"#).unwrap().motion.is_none());
     }
 
     #[test]

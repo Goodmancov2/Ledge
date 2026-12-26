@@ -1,7 +1,9 @@
 mod ableton;
+mod apps;
 mod clip;
 mod corners;
 mod img;
+mod home;
 mod lights;
 mod media;
 mod plugins;
@@ -89,7 +91,6 @@ struct Prefs {
     /// Look for a new version once a day.
     updates: bool,
     /// A tab with Ableton Live's transport, while Live is open and Ledge's script is chosen in it.
-    live_tab: bool,
     /// The same in one row on Home.
     live_home: bool,
     /// List plugins that their makers call untested.
@@ -125,7 +126,6 @@ impl Default for Prefs {
             main_screen: String::new(),
             more_screens: vec![],
             updates: true,
-            live_tab: true,
             live_home: true,
             beta_plugins: false,
         }
@@ -213,6 +213,8 @@ struct Saved {
     repos: Vec<String>,
     /// Set while the monitor's lights take their colours from the artwork.
     lights: Option<lights::Follow>,
+    /// Colours that keep moving while the plugin is closed.
+    moving: Option<lights::Moving>,
     prefs: Prefs,
 }
 
@@ -285,6 +287,8 @@ thread_local! {
     /// Where the shape is (or is heading), in screen coordinates.
     static AREA: Per<NSRect> = const { Per::new(NSRect::ZERO) };
     static INSIDE: Per<bool> = const { Per::new(false) };
+    /// When the pointer last left a dock.
+    static LEFT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
     static WATCHING: Cell<bool> = const { Cell::new(false) };
     static ICONS: RefCell<HashMap<String, (Option<SystemTime>, Option<String>)>> = RefCell::new(HashMap::new());
     static SCREENS: RefCell<Vec<screens::Screen>> = const { RefCell::new(Vec::new()) };
@@ -889,6 +893,9 @@ fn pointer_inside() -> bool {
 /// pointer is over the shape. Everywhere else, clicks go to the app below.
 fn track() {
     let inside = pointer_inside() || GRAB.get().is_some() || CARRY.get().is_some_and(|c| c.lifted);
+    if INSIDE.get() && !inside {
+        LEFT.set(Some(std::time::Instant::now()));
+    }
     if INSIDE.replace(inside) == inside {
         return;
     }
@@ -1075,7 +1082,10 @@ fn discard(gone: impl Fn(&String) -> bool) {
 }
 
 /// Asks Live for what was just dropped. It has to finish its drag first.
-fn hold_from_live(what: ableton::Held) {
+pub fn hold_from_live(what: ableton::Held) {
+    if !plugins::works_with("ableton") {
+        return emit_here("toast", &json!("Get the Ableton Live plugin in Settings first"));
+    }
     if what == ableton::Held::Device && !ableton::allowed() {
         emit_here("toast", &json!("Allow Ledge under Accessibility, then drag it here again"));
         std::thread::spawn(ableton::allow);
@@ -1333,6 +1343,7 @@ fn toggle() {
 
 pub fn quit() {
     sys::set_awake(false);
+    lights::quit();
     NSApplication::sharedApplication(mtm()).terminate(None);
 }
 
@@ -1504,15 +1515,7 @@ fn on_message(m: Value) {
             save();
             sys::send_events();
         }
-        "live" => emit("live", &ableton::state()),
-        "liveScript" => {
-            if !on {
-                ableton::remove();
-            } else if let Err(why) = ableton::install() {
-                emit_here("toast", &json!(why));
-            }
-            emit("live", &ableton::state());
-        }
+        "live" => emit("live", &if plugins::works_with("ableton") { ableton::state() } else { json!({}) }),
         // Asked only while the Live tab is on show. One question at a time, so a busy Live isn't flooded.
         "liveDo" => {
             static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1529,19 +1532,6 @@ fn on_message(m: Value) {
                     None => emit("live", &ableton::state()),
                 });
             });
-        }
-        "liveHold" => hold_from_live(ableton::Held::Clip),
-        "liveSettings" => {
-            let here = HERE.get();
-            if ableton::allowed() {
-                std::thread::spawn(ableton::settings);
-            } else {
-                at_dock(here, || emit_here("toast", &json!("Allow Ledge under Accessibility, then try again")));
-                std::thread::spawn(ableton::allow);
-            }
-        }
-        "liveAllow" => {
-            std::thread::spawn(ableton::allow);
         }
         "heldShow" => {
             let _ = std::fs::create_dir_all(held_dir());
@@ -1590,6 +1580,8 @@ fn on_message(m: Value) {
         "plugList" => plugins::browse(),
         "plugGet" => plugins::get(arg),
         "plugDel" => plugins::remove(arg),
+        "homeSet" => plugins::home_connect(m["url"].as_str().unwrap_or("").into(), m["token"].as_str().unwrap_or("").into()),
+        "homeForget" => plugins::home_forget(),
         "plugNet" => plugins::set_net(m["key"].as_str().unwrap_or(""), on),
         "reposAllow" => plugins::allow_others(on),
         "repoAdd" => plugins::add_repo(arg),
@@ -1865,6 +1857,9 @@ fn main() {
     ST.set(Some(State { saved, clips, next_id, ring_ticks: 0 }));
 
     plugins::start();
+    if plugins::has_lights() {
+        lights::resume();
+    }
     match_screens();
     apply_prefs();
     update::start();

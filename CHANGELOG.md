@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+- Ableton Live is now a plugin. If you used its tab, open Settings > Plugins and choose Get next to Ableton Live. Your setup in Live stays as it is
+- New plugins: Home Assistant, Obsidian, Claude, and as betas DaVinci Resolve and LUTs for Affinity
+- Home Assistant is connected in Settings > Plugins. Its token stays in the Keychain, and plugins never see it
+- Evnia Lights can move: drift, wave, breathe or flicker. It stops when the dock closes, unless you choose to keep it going
+- Official plugins can work with one other app each, and only in the ways Ledge lists for it. Settings says which before you get one
+- Plugins can change the height of the dock
+
 ## 0.8.0
 
 - Ableton Live: a tab with play, record, loop, metronome, tempo, undo and redo, and a small version on Home. It shows only while Live is open, and each has its own switch in Settings

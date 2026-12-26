@@ -1,5 +1,5 @@
-# Lets Ledge hold clips and work the transport. Installed by Ledge: Settings > Connect to Ableton Live.
-# It waits for Ledge to ask. The only things it changes are the buttons you press in Ledge's Live tab.
+# Lets Ledge hold clips and work the transport. Installed by Ledge: the Ableton Live plugin.
+# It waits for Ledge to ask. The only things it changes are the buttons you press in the plugin.
 import json
 import os
 import socket

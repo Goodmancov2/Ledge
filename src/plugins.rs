@@ -43,6 +43,12 @@ pub struct Plugin {
     /// May set the colours of a supported monitor's lights. Official plugins only.
     #[serde(default)]
     lights: bool,
+    /// May show and control the user's Home Assistant. Official plugins only.
+    #[serde(default)]
+    home: bool,
+    /// The one app it may work with, out of `apps::APPS`. Official plugins only.
+    #[serde(default)]
+    app: String,
     /// Has a small version of its page for an empty Home. Official plugins only.
     #[serde(default)]
     glance: bool,
@@ -84,6 +90,15 @@ impl Have {
         self.official() && self.p.lights
     }
 
+    /// The app it may work with, or nothing.
+    fn app(&self) -> &str {
+        if self.official() && crate::apps::APPS.contains(&self.p.app.as_str()) { &self.p.app } else { "" }
+    }
+
+    fn may_home(&self) -> bool {
+        self.official() && self.p.home
+    }
+
     fn misfit(&self) -> Option<String> {
         let f = &self.from;
         if f.min_ledge.is_empty() && f.max_ledge.is_empty() { None } else { misfit(&f.min_ledge, &f.max_ledge, &crate::update::here()) }
@@ -105,6 +120,10 @@ struct Offer {
     links: Vec<String>,
     #[serde(default)]
     lights: bool,
+    #[serde(default)]
+    home: bool,
+    #[serde(default)]
+    app: String,
     size: u64,
     sha256: String,
     /// Kept in the list and not in the package, so a range can grow without a new package.
@@ -160,6 +179,8 @@ thread_local! {
     static SEEN: Cell<Option<SystemTime>> = const { Cell::new(None) };
     /// The last real click in a plugin page.
     static CLICK: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Where Home Assistant is, how connecting went, and whether that is still going on.
+    static HOME: RefCell<Value> = const { RefCell::new(Value::Null) };
 }
 
 fn folder() -> PathBuf {
@@ -323,18 +344,19 @@ fn tell_with(busy: &str, error: &str) {
     let all: Vec<Have> = HAVE.with_borrow(|h| h.clone()).into_iter().filter(usable).collect();
     let have: Vec<Value> = all
         .iter()
-        .map(|h| json!({"key": h.key, "name": h.p.name, "version": h.p.version, "height": h.p.height, "hosts": h.p.hosts, "lights": h.p.lights, "glance": h.official() && h.p.glance, "repo": h.from.repo, "net": h.official() || h.from.net, "min": h.from.min_ledge, "max": h.from.max_ledge, "readme": h.from.readme, "beta": h.from.beta, "misfit": h.misfit(), "icon": format!("data:image/svg+xml;base64,{}", STANDARD.encode(&h.p.icon))}))
+        .map(|h| json!({"key": h.key, "name": h.p.name, "version": h.p.version, "height": h.p.height, "hosts": h.p.hosts, "lights": h.p.lights, "home": h.may_home(), "app": h.app(), "glance": h.official() && h.p.glance, "repo": h.from.repo, "net": h.official() || h.from.net, "min": h.from.min_ledge, "max": h.from.max_ledge, "readme": h.from.readme, "beta": h.from.beta, "misfit": h.misfit(), "icon": format!("data:image/svg+xml;base64,{}", STANDARD.encode(&h.p.icon))}))
         .collect();
     let offers: Vec<Value> = OFFERS.with_borrow(|o| {
         o.iter()
             .map(|o| (key_for(&o.repo, &o.id), o))
             .filter(|(k, o)| all.iter().find(|h| h.key == *k).is_none_or(|h| signed::version(&o.version) > signed::version(&h.p.version)))
-            .map(|(k, o)| json!({"key": k, "name": o.name, "version": o.version, "about": o.about, "hosts": o.hosts, "lights": o.lights, "repo": o.repo, "min": o.min_ledge, "max": o.max_ledge, "readme": o.readme, "beta": o.beta, "misfit": o.misfit()}))
+            .map(|(k, o)| json!({"key": k, "name": o.name, "version": o.version, "about": o.about, "hosts": o.hosts, "lights": o.lights, "home": o.home, "app": o.app, "repo": o.repo, "min": o.min_ledge, "max": o.max_ledge, "readme": o.readme, "beta": o.beta, "misfit": o.misfit()}))
             .collect()
     });
+    home_look();
     let looked = OFFERS.with_borrow(|o| !o.is_empty());
     let (allowed, repos) = crate::st(|s| (s.saved.other_repos, s.saved.repos.clone()));
-    emit("plugins", &json!({"have": have, "offers": offers, "looked": looked, "busy": busy, "error": error, "others": allowed, "repos": repos}));
+    emit("plugins", &json!({"have": have, "offers": offers, "looked": looked, "busy": busy, "error": error, "others": allowed, "repos": repos, "home": HOME.with_borrow(|h| h.clone())}));
 }
 
 fn shop() -> String {
@@ -371,7 +393,7 @@ fn read_list(repo: &str, b: &[u8]) -> Result<Vec<Offer>, String> {
     let bad = |_| "The list of plugins couldn't be read".to_string();
     let body = if repo.is_empty() { signed::open("ledge plugins", b)? } else { serde_json::from_slice::<Loose>(b).map_err(bad)?.body };
     let l: List = serde_json::from_str(&body).map_err(bad)?;
-    let ok = |o: &Offer| o.api == API && id_ok(&o.id) && signed::version(&o.version).is_some() && o.size <= MAX_PACKAGE && (repo.is_empty() || !o.lights) && o.hosts.iter().all(|h| host_ok(h));
+    let ok = |o: &Offer| o.api == API && id_ok(&o.id) && signed::version(&o.version).is_some() && o.size <= MAX_PACKAGE && (repo.is_empty() || !o.lights && !o.home && o.app.is_empty()) && o.hosts.iter().all(|h| host_ok(h));
     let mut l: Vec<Offer> = l.plugins.into_iter().filter(ok).take(50).collect();
     for o in &mut l {
         o.repo = repo.into();
@@ -472,6 +494,51 @@ pub fn remove_repo(r: &str) {
     tell();
 }
 
+/// Whether a plugin for this app is installed. What Ledge does with the app outside a page depends on it.
+pub fn works_with(app: &str) -> bool {
+    HAVE.with_borrow(|h| h.iter().any(|h| h.app() == app && h.misfit().is_none()))
+}
+
+/// Finds out whether Home Assistant is connected, once a plugin needs it.
+fn home_look() {
+    if HOME.with_borrow(|h| h.is_null()) && HAVE.with_borrow(|h| h.iter().any(Have::may_home)) {
+        HOME.set(json!({}));
+        std::thread::spawn(|| {
+            let at = crate::home::at();
+            on_main(move || home_is(json!({ "at": at })));
+        });
+    }
+}
+
+fn home_is(v: Value) {
+    HOME.set(v);
+    tell();
+}
+
+pub fn home_connect(url: String, token: String) {
+    if !HAVE.with_borrow(|h| h.iter().any(Have::may_home)) {
+        return;
+    }
+    home_is(json!({ "busy": true }));
+    std::thread::spawn(move || {
+        let r = crate::home::connect(&url, &token);
+        let at = crate::home::at();
+        on_main(move || home_is(json!({ "at": at, "error": r.err() })));
+    });
+}
+
+pub fn home_forget() {
+    std::thread::spawn(|| {
+        crate::home::forget();
+        on_main(|| home_is(json!({})));
+    });
+}
+
+/// Whether someone is at the dock. What was just changed may still arrive as the pointer leaves.
+fn in_use() -> bool {
+    crate::INSIDE.get() || crate::LEFT.get().is_some_and(|t| t.elapsed().as_millis() < 800) || ui(|u| u.panel.isKeyWindow()).unwrap_or(false)
+}
+
 /// Lets an unverified plugin use the hosts it lists, or stops it.
 pub fn set_net(key: &str, on: bool) {
     let from = HAVE.with_borrow_mut(|h| {
@@ -527,7 +594,7 @@ fn check_package(o: &Offer, b: &[u8]) -> Result<Plugin, String> {
         p.name = plain(&p.name, 24);
     }
     // What was shown in Settings must be what it gets.
-    if (&p.id, &p.version, &p.hosts, &p.links, p.lights) != (&o.id, &o.version, &o.hosts, &o.links, o.lights) || p.lights && !o.repo.is_empty() {
+    if (&p.id, &p.version, &p.hosts, &p.links, p.lights, p.home, &p.app) != (&o.id, &o.version, &o.hosts, &o.links, o.lights, o.home, &o.app) || (p.lights || p.home || !p.app.is_empty()) && !o.repo.is_empty() {
         return Err("The plugin asks for more than the list says. Nothing was installed.".into());
     }
     Ok(p)
@@ -541,6 +608,14 @@ pub fn remove(id: &str) {
     crate::each_dock(hide);
     if HAVE.with_borrow(|h| h.iter().any(|h| h.key == id && h.may_light())) {
         crate::lights::release();
+    }
+    // So does its script in Live.
+    if HAVE.with_borrow(|h| h.iter().any(|h| h.key == id && h.app() == "ableton")) {
+        std::thread::spawn(crate::ableton::remove);
+    }
+    // Its access to the home goes with it.
+    if HAVE.with_borrow(|h| h.iter().any(|h| h.key == id && h.may_home())) {
+        home_forget();
     }
     let _ = std::fs::remove_dir_all(folder().join(id));
     HAVE.with_borrow_mut(|h| h.retain(|h| h.key != id));
@@ -606,6 +681,9 @@ pub fn hide() {
         }
     }
     p.web.removeFromSuperview();
+    if !lights_on_show() {
+        crate::lights::closed();
+    }
 }
 
 fn page(p: &Have, glance: bool, at: NSRect, zoom: f64) -> Option<Retained<PlugWeb>> {
@@ -695,12 +773,68 @@ fn asked(web: &WKWebView, m: Value) {
                 }
             }
         }
+        // Room for something that folds out. The tab goes back to its own height when Ledge starts again.
+        "height" if !glance => crate::emit_here("plugHeight", &json!({ "key": id, "v": m["v"].as_f64().unwrap_or(0.0).clamp(120.0, 400.0) })),
         "lights" => {
             let (n, here) = (m["n"].as_u64().unwrap_or(0), HERE.get());
             if !p.may_light() {
                 return reply(turn, n, Err("This plugin may not set lights".into()));
             }
             crate::lights::asked(&m, move |r| at_dock(here, || reply(turn, n, r)));
+        }
+        "app" => {
+            let (n, here, app) = (m["n"].as_u64().unwrap_or(0), HERE.get(), p.app().to_string());
+            let what = m["do"].as_str().unwrap_or("").to_string();
+            if app.is_empty() {
+                return reply(turn, n, Err("This plugin may not work with other apps".into()));
+            }
+            if !crate::apps::only_looks(&what) && !in_use() {
+                return reply(turn, n, Err("The dock isn’t in use".into()));
+            }
+            if (app.as_str(), what.as_str()) == ("ableton", "hold") {
+                crate::hold_from_live(crate::ableton::Held::Clip);
+                return reply(turn, n, Ok("null".into()));
+            }
+            let mut m = m;
+            if (app.as_str(), what.as_str()) == ("affinity", "shelf") {
+                m["v"] = json!(crate::st(|s| s.saved.shelf.clone()));
+            }
+            if WAITING.get() >= 6 {
+                return reply(turn, n, Err("Too many requests at once".into()));
+            }
+            WAITING.set(WAITING.get() + 1);
+            std::thread::spawn(move || {
+                let r = crate::apps::asked(&app, &m).map(|v| v.to_string());
+                on_main(move || {
+                    WAITING.set(WAITING.get().saturating_sub(1));
+                    at_dock(here, || reply(turn, n, r));
+                });
+            });
+        }
+        "home" => {
+            let (n, here) = (m["n"].as_u64().unwrap_or(0), HERE.get());
+            if !p.may_home() {
+                return reply(turn, n, Err("This plugin may not use Home Assistant".into()));
+            }
+            if m["do"] == "connect" {
+                crate::emit_here("connect", &json!(true));
+                return reply(turn, n, Ok("null".into()));
+            }
+            // Doing something needs the pointer or a key press, so a page can't act by itself.
+            if m["do"] == "act" && !in_use() {
+                return reply(turn, n, Err("The dock isn’t in use".into()));
+            }
+            if WAITING.get() >= 6 {
+                return reply(turn, n, Err("Too many requests at once".into()));
+            }
+            WAITING.set(WAITING.get() + 1);
+            std::thread::spawn(move || {
+                let r = crate::home::asked(&m);
+                on_main(move || {
+                    WAITING.set(WAITING.get().saturating_sub(1));
+                    at_dock(here, || reply(turn, n, r));
+                });
+            });
         }
         // Only with the pointer in the dock, so a page can't open things while nobody is using it.
         "open" if p_ok && allowed(&url, &p.p.links) && crate::INSIDE.get() => crate::sys::run(Command::new("/usr/bin/open").arg("--").arg(&url)),
@@ -838,7 +972,7 @@ mod tests {
     #[test]
     fn packages_must_match_what_was_shown() {
         let b = package("");
-        let o = Offer { repo: String::new(), id: "x".into(), name: "X".into(), version: "1.0.0".into(), api: 1, about: String::new(), hosts: vec!["a.com".into()], links: vec![], lights: false, size: b.len() as u64, sha256: signed::sha256(&b), min_ledge: "0.5.0".into(), max_ledge: "0.9".into(), readme: String::new(), beta: false };
+        let o = Offer { repo: String::new(), id: "x".into(), name: "X".into(), version: "1.0.0".into(), api: 1, about: String::new(), hosts: vec!["a.com".into()], links: vec![], lights: false, home: false, app: String::new(), size: b.len() as u64, sha256: signed::sha256(&b), min_ledge: "0.5.0".into(), max_ledge: "0.9".into(), readme: String::new(), beta: false };
         assert!(check_package(&o, &b).is_ok());
         assert!(check_package(&Offer { hosts: vec![], ..o.clone() }, &b).is_err());
         assert!(check_package(&Offer { sha256: signed::sha256(b""), ..o.clone() }, &b).is_err());
@@ -847,6 +981,16 @@ mod tests {
         assert!(check_package(&l, &lit).is_ok());
         assert!(check_package(&Offer { lights: false, ..l.clone() }, &lit).is_err());
         assert!(check_package(&Offer { repo: "a/b".into(), ..l.clone() }, &lit).is_err(), "lights are for official plugins");
+        let hm = package(",\"home\":true");
+        let h = Offer { home: true, size: hm.len() as u64, sha256: signed::sha256(&hm), ..o.clone() };
+        assert!(check_package(&h, &hm).is_ok());
+        assert!(check_package(&Offer { home: false, ..h.clone() }, &hm).is_err());
+        assert!(check_package(&Offer { repo: "a/b".into(), ..h.clone() }, &hm).is_err(), "homes are for official plugins");
+        let ap = package(",\"app\":\"claude\"");
+        let a = Offer { app: "claude".into(), size: ap.len() as u64, sha256: signed::sha256(&ap), ..o.clone() };
+        assert!(check_package(&a, &ap).is_ok());
+        assert!(check_package(&Offer { app: String::new(), ..a.clone() }, &ap).is_err());
+        assert!(check_package(&Offer { repo: "a/b".into(), ..a.clone() }, &ap).is_err(), "apps are for official plugins");
         assert!(Plugin::read(&package(",\"allow\":[\"usb\"]")).is_err(), "unknown permissions are refused");
         assert_eq!(readable(" Hi,\u{202e}\u{7}\n- <b>“you”</b> "), "Hi,\n- <b>“you”</b>");
         assert!(read_list("", br#"{"sig":"00","body":"{\"plugins\":[]}"}"#).is_err());

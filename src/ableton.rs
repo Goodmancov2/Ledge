@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const MARKER: &str = "com.ableton.privatePboardType";
-const LIVE: &str = "com.ableton.live";
+pub const LIVE: &str = "com.ableton.live";
 const SCRIPT: &str = include_str!("ableton/__init__.py");
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -109,8 +109,12 @@ pub fn state() -> Value {
     })
 }
 
+pub fn pid_of(bundle: &str) -> Option<i32> {
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(bundle)).firstObject().map(|a| a.processIdentifier())
+}
+
 fn live() -> Option<i32> {
-    NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(LIVE)).firstObject().map(|a| a.processIdentifier())
+    pid_of(LIVE)
 }
 
 // ---------- clips ----------
@@ -133,7 +137,7 @@ enum Clip {
 }
 
 fn ask(what: &str) -> Result<String, String> {
-    let mut s = UnixStream::connect(door()).map_err(|_| "Set up Ableton Live in Settings first")?;
+    let mut s = UnixStream::connect(door()).map_err(|_| "Set up the Ableton Live plugin first")?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
     let mut text = String::new();
     s.write_all(what.as_bytes()).and_then(|_| s.read_to_string(&mut text)).map_err(|_| "Live didn’t answer")?;
@@ -236,6 +240,8 @@ extern "C" {
     fn AXUIElementPerformAction(el: *const c_void, name: *const c_void) -> i32;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut AnyObject;
     fn CGEventPostToPid(pid: i32, event: *const c_void);
+    fn CGEventSetFlags(event: *const c_void, flags: u64);
+    fn AXUIElementSetAttributeValue(el: *const c_void, name: *const c_void, v: *const c_void) -> i32;
 }
 
 type Obj = Retained<AnyObject>;
@@ -289,6 +295,93 @@ fn presets(dir: &Path, into: &mut Vec<PathBuf>) {
             _ => {}
         }
     }
+}
+
+fn kids(el: &AnyObject) -> Vec<Obj> {
+    get(el, "AXChildren").and_then(|k| k.downcast::<NSArray>().ok()).map(|k| k.iter().collect()).unwrap_or_default()
+}
+
+pub fn front(pid: i32) {
+    #[allow(deprecated)]
+    if let Some(a) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        a.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+    }
+}
+
+fn press(el: &AnyObject) -> bool {
+    unsafe { AXUIElementPerformAction(raw(el), raw(ns_string!("AXPress"))) == 0 }
+}
+
+/// Presses a menu item, by the names on the way to it. "Undo" also finds "Undo Cut".
+pub fn menu(pid: i32, path: &[&str]) -> bool {
+    let Some(mut el) = (unsafe { Retained::from_raw(AXUIElementCreateApplication(pid)) }).and_then(|a| get(&a, "AXMenuBar")) else { return false };
+    for name in path {
+        let all = kids(&el);
+        let named = |exact: bool| all.iter().find(|i| { let t = text(i, "AXTitle"); if exact { t == *name } else { t.strip_prefix(name).is_some_and(|r| r.starts_with(' ')) } });
+        let Some(item) = named(true).or_else(|| named(false)).cloned() else { return false };
+        // An item's list hangs under it as its only child.
+        let list = kids(&item).into_iter().find(|k| text(k, "AXRole") == "AXMenu");
+        if name == path.last().unwrap() {
+            return get(&item, "AXEnabled").and_then(|e| e.downcast::<NSNumber>().ok()).is_none_or(|n| n.as_bool()) && press(&item);
+        }
+        let Some(list) = list else { return false };
+        el = list;
+    }
+    false
+}
+
+/// The first element inside `el` that fits.
+fn within(el: &AnyObject, depth: u8, fits: &dyn Fn(&AnyObject) -> bool) -> Option<Obj> {
+    let all = kids(el);
+    all.iter().find(|k| fits(k)).cloned().or_else(|| if depth == 0 { None } else { all.iter().find_map(|k| within(k, depth - 1, fits)) })
+}
+
+/// Presses a button in an app that opens a file chooser, and chooses a file in it. Each step waits until
+/// what it needs is there and gives up otherwise, so nothing is ever typed into something else.
+pub fn choose_file(pid: i32, button: &str, file: &Path, patience: Duration) -> Result<(), String> {
+    let app = unsafe { Retained::from_raw(AXUIElementCreateApplication(pid)) }.ok_or("The app can’t be reached")?;
+    let wait = |fits: &dyn Fn(&AnyObject) -> bool, depth: u8| {
+        let t0 = Instant::now();
+        loop {
+            if let Some(e) = within(&app, depth, fits) {
+                return Some(e);
+            }
+            if t0.elapsed() > patience {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    };
+    let titled = |e: &AnyObject, t: &str| [text(e, "AXTitle"), text(e, "AXDescription")].iter().any(|x| x.starts_with(t));
+    let b = wait(&|e| text(e, "AXRole") == "AXButton" && titled(e, button), 8).ok_or("The LUT layer was added, but its panel didn’t show")?;
+    press(&b);
+    let is_sheet = |e: &AnyObject| text(e, "AXRole") == "AXSheet" || text(e, "AXSubrole") == "AXDialog";
+    let sheet = wait(&is_sheet, 3).ok_or("The file chooser didn’t open")?;
+    // ⌘⇧G, sent to this app alone, opens the field that takes a path.
+    let key = |code: u16, flags: u64| unsafe {
+        for down in [true, false] {
+            if let Some(e) = Retained::from_raw(CGEventCreateKeyboardEvent(std::ptr::null(), code, down)) {
+                CGEventSetFlags(raw(&*e), flags);
+                CGEventPostToPid(pid, raw(&*e));
+            }
+        }
+    };
+    let fields = |e: &AnyObject| ["AXTextField", "AXComboBox"].contains(&text(e, "AXRole").as_str());
+    let had = within(&sheet, 8, &fields).is_some();
+    key(5, 0x0012_0000);
+    let path = file.to_string_lossy().into_owned();
+    let field = wait(&|e| is_sheet(e) && within(e, 4, &|s| text(s, "AXRole") == "AXSheet").is_some() || !had && fields(e), 6)
+        .and_then(|e| if fields(&e) { Some(e) } else { within(&e, 4, &|s| text(s, "AXRole") == "AXSheet").and_then(|s| within(&s, 6, &fields)) })
+        .ok_or("Choose the LUT in the window that opened")?;
+    unsafe { AXUIElementSetAttributeValue(raw(&*field), raw(ns_string!("AXValue")), raw(&*NSString::from_str(&path))) };
+    if text(&field, "AXValue") != path {
+        return Err("Choose the LUT in the window that opened".into());
+    }
+    std::thread::sleep(Duration::from_millis(250));
+    key(36, 0);
+    std::thread::sleep(Duration::from_millis(600));
+    let open = within(&sheet, 6, &|e| text(e, "AXRole") == "AXButton" && titled(e, "Open")).ok_or("Choose the LUT in the window that opened")?;
+    if press(&open) { Ok(()) } else { Err("Choose the LUT in the window that opened".into()) }
 }
 
 /// Opens Live's settings from its own menu, wherever this version keeps them.

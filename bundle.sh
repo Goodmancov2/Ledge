@@ -26,6 +26,7 @@ cat > "$APP/Contents/Info.plist" <<X
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSCalendarsFullAccessUsageDescription</key><string>Ledge shows your next events in the dock.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Ledge talks to Home Assistant in your home, if you connect it.</string>
 <key>NSAppleEventsUsageDescription</key><string>Ledge uses System Events to switch dark mode.</string>
 </dict></plist>
 X
