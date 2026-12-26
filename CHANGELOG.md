@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- Paste, copy, cut, select all and undo work with their usual keys in every text field, such as the Home Assistant token
+
 ## 0.9.0
 
 - Ableton Live is now a plugin. If you used its tab, open Settings > Plugins and choose Get next to Ableton Live. Your setup in Live stays as it is

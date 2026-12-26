@@ -17,7 +17,7 @@ mod update;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
-use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
@@ -1595,6 +1595,24 @@ fn on_message(m: Value) {
 
 // ---------- Objective-C classes ----------
 
+/// What a key with Command does to text.
+fn edit_key(e: &NSEvent) -> Option<objc2::runtime::Sel> {
+    let held = e.modifierFlags() & (NSEventModifierFlags::Command | NSEventModifierFlags::Shift | NSEventModifierFlags::Option | NSEventModifierFlags::Control);
+    let shift = held == NSEventModifierFlags::Command | NSEventModifierFlags::Shift;
+    if held != NSEventModifierFlags::Command && !shift {
+        return None;
+    }
+    match (e.charactersIgnoringModifiers()?.to_string().to_lowercase().as_str(), shift) {
+        ("v", false) => Some(sel!(paste:)),
+        ("c", false) => Some(sel!(copy:)),
+        ("x", false) => Some(sel!(cut:)),
+        ("a", false) => Some(sel!(selectAll:)),
+        ("z", false) => Some(sel!(undo:)),
+        ("z", true) => Some(sel!(redo:)),
+        _ => None,
+    }
+}
+
 define_class!(
     #[unsafe(super(NSPanel))]
     #[thread_kind = MainThreadOnly]
@@ -1606,6 +1624,13 @@ define_class!(
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key(&self) -> bool {
             ALLOW_KEY.get()
+        }
+
+        // Ledge has no menus, and these keys normally come from the Edit menu.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn key_equivalent(&self, e: &NSEvent) -> bool {
+            let done: bool = unsafe { msg_send![super(self), performKeyEquivalent: e] };
+            done || edit_key(e).is_some_and(|what| self.firstResponder().is_some_and(|r| unsafe { r.tryToPerform_with(what, None) }))
         }
 
         // Allow sitting over the menu bar.
