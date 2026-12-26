@@ -60,11 +60,19 @@ struct Origin {
     repo: String,
     /// Whether an unverified plugin may use its hosts.
     net: bool,
+    /// The versions of Ledge it works with, as its list last said. Empty if added before 0.6.2.
+    min_ledge: String,
+    max_ledge: String,
 }
 
 impl Have {
     fn official(&self) -> bool {
         self.from.repo.is_empty()
+    }
+
+    fn misfit(&self) -> Option<String> {
+        let f = &self.from;
+        if f.min_ledge.is_empty() && f.max_ledge.is_empty() { None } else { misfit(&f.min_ledge, &f.max_ledge, &crate::update::here()) }
     }
 }
 
@@ -83,6 +91,33 @@ struct Offer {
     links: Vec<String>,
     size: u64,
     sha256: String,
+    /// Kept in the list and not in the package, so a range can grow without a new package.
+    #[serde(default)]
+    min_ledge: String,
+    #[serde(default)]
+    max_ledge: String,
+}
+
+/// Why this version of Ledge is outside a plugin's range, or nothing if it is inside.
+/// A short maximum covers everything under it: "0.9" allows 0.9.7.
+fn misfit(min: &str, max: &str, here: &str) -> Option<String> {
+    let upto = |s: &str| {
+        let n = s.split('.').count();
+        (n <= 3).then(|| signed::version(&format!("{s}{}", ".4294967295".repeat(3 - n)))).flatten()
+    };
+    match (signed::version(min), upto(max), signed::version(here)) {
+        (Some(a), Some(b), Some(_)) if a > b => Some("The versions of Ledge it lists don't make sense".into()),
+        (Some(a), _, Some(h)) if h < a => Some(format!("Needs Ledge {min} or newer")),
+        (_, Some(b), Some(h)) if h > b => Some(format!("Made for Ledge {max} and older. It needs an update from its maker")),
+        (Some(_), Some(_), Some(_)) => None,
+        _ => Some("Doesn't say which versions of Ledge it works with".into()),
+    }
+}
+
+impl Offer {
+    fn misfit(&self) -> Option<String> {
+        misfit(&self.min_ledge, &self.max_ledge, &crate::update::here())
+    }
 }
 
 /// The page on show in one dock. It is thrown away when the tab or the dock closes.
@@ -199,7 +234,7 @@ fn usable(h: &Have) -> bool {
 }
 
 fn find(key: &str) -> Option<Have> {
-    HAVE.with_borrow(|h| h.iter().find(|h| h.key == key).cloned()).filter(usable)
+    HAVE.with_borrow(|h| h.iter().find(|h| h.key == key).cloned()).filter(|h| usable(h) && h.misfit().is_none())
 }
 
 /// Tells the docks which plugins there are.
@@ -212,13 +247,13 @@ fn tell_with(busy: &str, error: &str) {
     let all: Vec<Have> = HAVE.with_borrow(|h| h.clone()).into_iter().filter(usable).collect();
     let have: Vec<Value> = all
         .iter()
-        .map(|h| json!({"key": h.key, "name": h.p.name, "version": h.p.version, "height": h.p.height, "hosts": h.p.hosts, "repo": h.from.repo, "net": h.official() || h.from.net, "icon": format!("data:image/svg+xml;base64,{}", STANDARD.encode(&h.p.icon))}))
+        .map(|h| json!({"key": h.key, "name": h.p.name, "version": h.p.version, "height": h.p.height, "hosts": h.p.hosts, "repo": h.from.repo, "net": h.official() || h.from.net, "min": h.from.min_ledge, "max": h.from.max_ledge, "misfit": h.misfit(), "icon": format!("data:image/svg+xml;base64,{}", STANDARD.encode(&h.p.icon))}))
         .collect();
     let offers: Vec<Value> = OFFERS.with_borrow(|o| {
         o.iter()
             .map(|o| (key_for(&o.repo, &o.id), o))
             .filter(|(k, o)| all.iter().find(|h| h.key == *k).is_none_or(|h| signed::version(&o.version) > signed::version(&h.p.version)))
-            .map(|(k, o)| json!({"key": k, "name": o.name, "version": o.version, "about": o.about, "hosts": o.hosts, "repo": o.repo}))
+            .map(|(k, o)| json!({"key": k, "name": o.name, "version": o.version, "about": o.about, "hosts": o.hosts, "repo": o.repo, "min": o.min_ledge, "max": o.max_ledge, "misfit": o.misfit()}))
             .collect()
     });
     let looked = OFFERS.with_borrow(|o| !o.is_empty());
@@ -291,8 +326,28 @@ pub fn browse() {
         }
         on_main(move || {
             OFFERS.set(all);
+            learn_ranges();
             tell_with("", &wrong.join(". "));
         });
+    });
+}
+
+/// Takes over the ranges the lists give for what is installed. They may have changed since.
+fn learn_ranges() {
+    OFFERS.with_borrow(|offers| {
+        HAVE.with_borrow_mut(|have| {
+            for h in have {
+                let same = |o: &&Offer| o.version == h.p.version && key_for(&o.repo, &o.id) == h.key;
+                let Some(o) = offers.iter().find(same) else { continue };
+                if (&h.from.min_ledge, &h.from.max_ledge) == (&o.min_ledge, &o.max_ledge) {
+                    continue;
+                }
+                (h.from.min_ledge, h.from.max_ledge) = (o.min_ledge.clone(), o.max_ledge.clone());
+                if let Err(e) = write(&folder().join(&h.key).join("from.json"), json!(h.from).to_string().as_bytes()) {
+                    eprintln!("ledge: could not save: {e}");
+                }
+            }
+        })
     });
 }
 
@@ -358,17 +413,20 @@ pub fn set_net(key: &str, on: bool) {
 /// Installs or updates a plugin, after its permissions were shown and agreed to in Settings.
 pub fn get(key: &str) {
     let Some(o) = OFFERS.with_borrow(|l| l.iter().find(|o| key_for(&o.repo, &o.id) == key).cloned()) else { return };
+    if let Some(why) = o.misfit() {
+        return tell_with("", &why);
+    }
     let key = key.to_string();
     tell_with(&key, "");
     std::thread::spawn(move || {
         let r = signed::fetch(&format!("{}/{}-{}.json", base(&o.repo), o.id, o.version), o.size).and_then(|b| check_package(&o, &b).map(|p| (p, b)));
-        let repo = o.repo;
+        let (repo, min_ledge, max_ledge) = (o.repo, o.min_ledge, o.max_ledge);
         on_main(move || {
             let done = r.and_then(|(p, b)| {
                 let dir = folder().join(&key);
                 // An update starts without internet again if it wants other hosts than before.
                 let before = HAVE.with_borrow(|h| h.iter().find(|h| h.key == key).cloned());
-                let from = Origin { net: before.is_some_and(|h| h.from.net && h.p.hosts == p.hosts), repo };
+                let from = Origin { net: before.is_some_and(|h| h.from.net && h.p.hosts == p.hosts), repo, min_ledge, max_ledge };
                 let saved = write(&dir.join("from.json"), json!(from).to_string().as_bytes()).and_then(|_| write(&dir.join("plugin.json"), &b));
                 saved.map_err(|e| format!("The plugin couldn't be saved: {e}"))
             });
@@ -687,7 +745,7 @@ mod tests {
     #[test]
     fn packages_must_match_what_was_shown() {
         let b = package("");
-        let o = Offer { repo: String::new(), id: "x".into(), name: "X".into(), version: "1.0.0".into(), api: 1, about: String::new(), hosts: vec!["a.com".into()], links: vec![], size: b.len() as u64, sha256: signed::sha256(&b) };
+        let o = Offer { repo: String::new(), id: "x".into(), name: "X".into(), version: "1.0.0".into(), api: 1, about: String::new(), hosts: vec!["a.com".into()], links: vec![], size: b.len() as u64, sha256: signed::sha256(&b), min_ledge: "0.5.0".into(), max_ledge: "0.9".into() };
         assert!(check_package(&o, &b).is_ok());
         assert!(check_package(&Offer { hosts: vec![], ..o.clone() }, &b).is_err());
         assert!(check_package(&Offer { sha256: signed::sha256(b""), ..o.clone() }, &b).is_err());
@@ -697,6 +755,19 @@ mod tests {
             assert!(!id_ok(bad) && !key_ok(bad));
         }
         assert!(!id_ok(&key_for("a/b", "weather")) && key_ok(&key_for("a/b", "weather")));
+    }
+
+    #[test]
+    fn ledge_versions_in_range() {
+        for (min, max, here) in [("0.5.0", "0.9", "0.5.0"), ("0.5.0", "0.9", "0.9.12"), ("0.5.0", "0", "0.99.0"), ("0.6.2", "0.6.2", "0.6.2"), ("0.9.0", "0.10", "0.10.1")] {
+            assert_eq!(misfit(min, max, here), None, "{min} {max} {here}");
+        }
+        for (min, max, here) in [
+            ("0.7.0", "0.9", "0.6.2"), ("0.5.0", "0.6.1", "0.6.2"), ("0.5.0", "0.9", "0.10.0"), ("0.5.0", "0.9", "1.0.0"), ("", "", "0.6.2"), ("0.5.0", "", "0.6.2"), ("", "0.9", "0.6.2"),
+            ("0.9.0", "0.5", "0.6.2"), ("0.5", "0.9", "0.6.2"), ("0.5.0", "0.9.x", "0.6.2"), ("0.5.0", "1.2.3.4", "0.6.2"), ("0.5.0", "*", "0.6.2"),
+        ] {
+            assert!(misfit(min, max, here).is_some(), "{min} {max} {here}");
+        }
     }
 
     #[test]

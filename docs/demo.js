@@ -180,7 +180,7 @@ const timer = (id, f) => { const t = timers.find(t => t.id === id); if (t && f(t
 // The demo lists plugins but can't install them.
 const plug = { looked: false, others: false, repos: [] };
 function plugs(error = '') {
-  emit('plugins', { ...plug, error, have: [], busy: '', offers: plug.looked ? [{ key: 'weather', name: 'Weather', version: '1.0.0', about: 'Now, the next hours and the week ahead', hosts: ['api.open-meteo.com', 'geocoding-api.open-meteo.com'], repo: '' }] : [] });
+  emit('plugins', { ...plug, error, have: [], busy: '', offers: plug.looked ? [{ key: 'weather', name: 'Weather', version: '1.1.0', min: '0.5.0', max: '0.9', about: 'Now, the next hours and the week ahead', hosts: ['api.open-meteo.com', 'geocoding-api.open-meteo.com'], repo: '' }] : [] });
 }
 window.fromLedge = m => {
   const on = m.v === true, only = () => emit('toast', 'This works in the Mac app');

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.2
+
+- Every plugin now says the oldest and newest Ledge it works with. Ledge won't install or run one outside that range, and Settings says why
+- A plugin that no longer fits keeps its data and comes back once it is updated
+
 ## 0.6.1
 
 - Rounded screen corners stay in place while an app enters or leaves full screen

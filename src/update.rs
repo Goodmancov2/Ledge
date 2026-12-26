@@ -28,7 +28,8 @@ struct New {
     notes: String,
 }
 
-fn here() -> String {
+/// This Ledge's version.
+pub fn here() -> String {
     #[cfg(debug_assertions)]
     if let Ok(v) = std::env::var("LEDGE_AS") {
         return v;

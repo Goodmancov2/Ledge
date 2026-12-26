@@ -498,7 +498,7 @@ $('tabs').addEventListener('wheel', e => { const t = $('tabs'); if (t.scrollWidt
 const reveal = b => { const t = $('tabs'); if (!b) return edges(); const l = b.offsetLeft - 32, r = b.offsetLeft + b.offsetWidth + 32 - t.clientWidth; const to = t.scrollLeft > l ? l : t.scrollLeft < r ? r : null; if (to != null) t.scrollTo({ left: to, behavior: S.open && !still.matches ? 'smooth' : 'auto' }); edges(); };
 
 // ---- plugins. Their pages are separate web views that Rust lays over the empty view here.
-const plugOf = id => S.plugins.have.find(p => 'p-' + p.key === id);
+const plugOf = id => S.plugins.have.find(p => !p.misfit && 'p-' + p.key === id);
 const NOTICE = 24;   // the line above unverified plugins, which their own page can't cover
 function plug() {
   const p = plugOf(S.tab); if (!p || !S.open) return send('plugHide');
@@ -508,9 +508,10 @@ function plug() {
 function plugins(v) {
   const key = JSON.stringify(v.have), same = key === S.plugKey; S.plugins = v; S.plugKey = key;
   if (!same) {
+    const fit = v.have.filter(p => !p.misfit);   // the others stay in Settings with the reason
     for (const [id] of TABS.splice(OWN)) { tabB(id).remove(); $(id).remove(); }
-    $('plugSym').textContent = v.have.map(p => `.i-p-${p.key}{--m:url(${p.icon})}`).join('');
-    for (const p of v.have) {
+    $('plugSym').textContent = fit.map(p => `.i-p-${p.key}{--m:url(${p.icon})}`).join('');
+    for (const p of fit) {
       const t = ['p-' + p.key, p.name, 'p-' + p.key, p.height + (p.repo ? NOTICE : 0)]; TABS.push(t); addTab(t);
       const s = el('section', 'view'); s.id = t[0]; if (p.repo) s.append(el('p', 'warn cut', `Unverified, from ${p.repo}. Don’t type passwords here.`)); $('main').append(s);
     }
@@ -838,11 +839,11 @@ function prefs() {
   ub.disabled = busy; if (U.version && !busy) ub.classList.add('go');
   const news = U.version ? 'Ledge ' + U.version + ' is ready' : 'Ledge ' + (U.here || ''), said = U.state === 'failed' ? U.error : U.version ? 'You have ' + U.here : U.state === 'current' ? 'Up to date' : null;
   const upd = el('div', 'group', null, [set(news, ub, said), U.version && U.notes ? el('div', 'notes', U.notes.replace(/^- /gm, '• ')) : null, U.version ? null : flag('updates', 'Check for updates daily', 'Asks GitHub. Nothing installs until you say so')]);
-  const G = S.plugins, uses = p => p.hosts.length ? 'Can contact ' + p.hosts.join(' and ') : 'No internet access';
+  const G = S.plugins, uses = p => p.hosts.length ? 'Can contact ' + p.hosts.join(' and ') : 'No internet access', works = p => p.misfit ? p.misfit + '. ' : '', range = p => p.min && p.max && !p.misfit ? `. For Ledge ${p.min} to ${p.max}` : '';
   const mine = G.have.map(p => { const rm = el('button', 'btn', 'Remove'); twice(rm, () => 'Remove with its data?', () => send('plugDel', { v: p.key }));
-    if (!p.repo) return row(p.name, rm, uses(p));
-    return el('div', 'pair', null, [row(p.name, rm, 'Unverified, from ' + p.repo), p.hosts.length ? set('Internet', sw(p.net, v => send('plugNet', { key: p.key, v }), 'Internet for ' + p.name), 'Only ' + p.hosts.join(' and ')) : null]); });
-  const more = G.offers.map(p => { const old = G.have.some(h => h.key === p.key), b = btn(G.busy === p.key ? 'Getting it…' : old ? 'Update' : 'Get', () => send('plugGet', { v: p.key })); b.disabled = !!G.busy; return row(old ? p.name + ' ' + p.version : p.name, b, (p.repo ? 'Unverified, from ' + p.repo + '. ' : '') + (p.about ? p.about + '. ' : '') + (p.repo && p.hosts.length ? 'Asks for ' + p.hosts.join(' and ') : uses(p))); });
+    if (!p.repo) return row(p.name, rm, works(p) + uses(p) + range(p));
+    return el('div', 'pair', null, [row(p.name, rm, works(p) + 'Unverified, from ' + p.repo + range(p)), p.hosts.length ? set('Internet', sw(p.net, v => send('plugNet', { key: p.key, v }), 'Internet for ' + p.name), 'Only ' + p.hosts.join(' and ')) : null]); });
+  const more = G.offers.map(p => { const old = G.have.some(h => h.key === p.key), b = btn(G.busy === p.key ? 'Getting it…' : old ? 'Update' : 'Get', () => send('plugGet', { v: p.key })); b.disabled = !!G.busy || !!p.misfit; return row(old ? p.name + ' ' + p.version : p.name, b, works(p) + (p.repo ? 'Unverified, from ' + p.repo + '. ' : '') + (p.about ? p.about + '. ' : '') + (p.repo && p.hosts.length ? 'Asks for ' + p.hosts.join(' and ') : uses(p)) + range(p)); });
   if (pane === 'plugins') {
     const again = btn('Try again', () => send('plugList'));
     list.replaceChildren(...[
