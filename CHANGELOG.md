@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.2
+
+- LUTs for Affinity finds the right field in the file chooser. It is still a beta
+- LUT previews are read once, not every few seconds
+
 ## 0.9.1
 
 - Paste, copy, cut, select all and undo work with their usual keys in every text field, such as the Home Assistant token

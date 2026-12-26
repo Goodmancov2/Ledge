@@ -240,8 +240,9 @@ extern "C" {
     fn AXUIElementPerformAction(el: *const c_void, name: *const c_void) -> i32;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut AnyObject;
     fn CGEventPostToPid(pid: i32, event: *const c_void);
+    fn CGEventKeyboardSetUnicodeString(event: *const c_void, len: usize, s: *const u16);
+    fn CFEqual(a: *const c_void, b: *const c_void) -> u8;
     fn CGEventSetFlags(event: *const c_void, flags: u64);
-    fn AXUIElementSetAttributeValue(el: *const c_void, name: *const c_void, v: *const c_void) -> i32;
 }
 
 type Obj = Retained<AnyObject>;
@@ -295,6 +296,10 @@ fn presets(dir: &Path, into: &mut Vec<PathBuf>) {
             _ => {}
         }
     }
+}
+
+fn same(a: &AnyObject, b: &AnyObject) -> bool {
+    unsafe { CFEqual(raw(a), raw(b)) != 0 }
 }
 
 fn kids(el: &AnyObject) -> Vec<Obj> {
@@ -355,33 +360,56 @@ pub fn choose_file(pid: i32, button: &str, file: &Path, patience: Duration) -> R
     let titled = |e: &AnyObject, t: &str| [text(e, "AXTitle"), text(e, "AXDescription")].iter().any(|x| x.starts_with(t));
     let b = wait(&|e| text(e, "AXRole") == "AXButton" && titled(e, button), 8).ok_or("The LUT layer was added, but its panel didn’t show")?;
     press(&b);
-    let is_sheet = |e: &AnyObject| text(e, "AXRole") == "AXSheet" || text(e, "AXSubrole") == "AXDialog";
-    let sheet = wait(&is_sheet, 3).ok_or("The file chooser didn’t open")?;
-    // ⌘⇧G, sent to this app alone, opens the field that takes a path.
-    let key = |code: u16, flags: u64| unsafe {
+    let is = |e: &AnyObject, role: &str| text(e, "AXRole") == role;
+    wait(&|e| is(e, "AXButton") && titled(e, "Cancel"), 10).ok_or("The file chooser didn’t open")?;
+    let post = |code: u16, flags: u64, typed: &[u16]| unsafe {
         for down in [true, false] {
             if let Some(e) = Retained::from_raw(CGEventCreateKeyboardEvent(std::ptr::null(), code, down)) {
                 CGEventSetFlags(raw(&*e), flags);
+                if !typed.is_empty() {
+                    CGEventKeyboardSetUnicodeString(raw(&*e), typed.len(), typed.as_ptr());
+                }
                 CGEventPostToPid(pid, raw(&*e));
             }
         }
     };
-    let fields = |e: &AnyObject| ["AXTextField", "AXComboBox"].contains(&text(e, "AXRole").as_str());
-    let had = within(&sheet, 8, &fields).is_some();
-    key(5, 0x0012_0000);
+    let by_hand = "Choose the LUT in the window that opened";
+    // File names in the list are text fields too. The right one is new, and takes the keyboard.
+    let focus = || get(&app, "AXFocusedUIElement").filter(|e| is(e, "AXTextField"));
+    let (before, t0) = (focus(), Instant::now());
+    // ⌘⇧G, sent to this app alone, opens the field that takes a path.
+    post(5, 0x0012_0000, &[]);
+    let field = loop {
+        match focus() {
+            Some(f) if !before.as_ref().is_some_and(|b| same(b, &f)) => break f,
+            _ if t0.elapsed() > patience => return Err(by_hand.into()),
+            _ => std::thread::sleep(Duration::from_millis(80)),
+        }
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    // What was there is selected, so typing replaces it. A key event carries 20 letters at most.
     let path = file.to_string_lossy().into_owned();
-    let field = wait(&|e| is_sheet(e) && within(e, 4, &|s| text(s, "AXRole") == "AXSheet").is_some() || !had && fields(e), 6)
-        .and_then(|e| if fields(&e) { Some(e) } else { within(&e, 4, &|s| text(s, "AXRole") == "AXSheet").and_then(|s| within(&s, 6, &fields)) })
-        .ok_or("Choose the LUT in the window that opened")?;
-    unsafe { AXUIElementSetAttributeValue(raw(&*field), raw(ns_string!("AXValue")), raw(&*NSString::from_str(&path))) };
-    if text(&field, "AXValue") != path {
-        return Err("Choose the LUT in the window that opened".into());
+    for part in path.encode_utf16().collect::<Vec<_>>().chunks(20) {
+        post(0, 0, part);
+        std::thread::sleep(Duration::from_millis(30));
     }
-    std::thread::sleep(Duration::from_millis(250));
-    key(36, 0);
-    std::thread::sleep(Duration::from_millis(600));
-    let open = within(&sheet, 6, &|e| text(e, "AXRole") == "AXButton" && titled(e, "Open")).ok_or("Choose the LUT in the window that opened")?;
-    if press(&open) { Ok(()) } else { Err("Choose the LUT in the window that opened".into()) }
+    std::thread::sleep(Duration::from_millis(400));
+    if text(&field, "AXValue") != path {
+        return Err(by_hand.into());
+    }
+    post(36, 0, &[]);
+    let t0 = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        // Open works only once a file is chosen.
+        let open = within(&app, 10, &|e| is(e, "AXButton") && (text(e, "AXTitle") == "Open") && get(e, "AXEnabled").and_then(|v| v.downcast::<NSNumber>().ok()).is_some_and(|n| n.as_bool()));
+        if !focus().is_some_and(|f| same(&f, &field)) && open.is_some_and(|b| press(&b)) {
+            return Ok(());
+        }
+        if t0.elapsed() > patience {
+            return Err(by_hand.into());
+        }
+    }
 }
 
 /// Opens Live's settings from its own menu, wherever this version keeps them.

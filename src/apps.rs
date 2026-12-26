@@ -6,7 +6,9 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const APPS: [&str; 5] = ["ableton", "obsidian", "resolve", "affinity", "claude"];
@@ -328,11 +330,24 @@ fn load(p: &Path) -> Option<Lut> {
     read_lut(&String::from_utf8_lossy(&std::fs::read(p).ok()?))
 }
 
+/// What a LUT does to the scene. Kept until the file changes, because a page asks every few seconds.
+fn picture(p: &Path) -> Option<String> {
+    type Seen = HashMap<PathBuf, (SystemTime, Option<String>)>;
+    static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+    let at = p.metadata().and_then(|m| m.modified()).ok()?;
+    if let Some((_, s)) = SEEN.lock().ok()?.get_or_insert_default().get(p).filter(|(t, _)| *t == at) {
+        return s.clone();
+    }
+    let s = load(p).map(|l| swatch(Some(&l)));
+    SEEN.lock().ok()?.get_or_insert_default().insert(p.into(), (at, s.clone()));
+    s
+}
+
 fn luts(what: &str, v: &Value) -> Answer {
     let named = || lut_names().into_iter().find(|n| v == n.as_str()).map(|n| lut_dir().join(n)).ok_or("That LUT is gone");
     match what {
         "state" => Ok(json!({ "found": place("affinity").is_some(), "running": running("affinity").is_some(), "allowed": ableton::allowed(), "plain": swatch(None) })),
-        "luts" => Ok(json!(lut_names().into_iter().map(|n| json!([n, load(&lut_dir().join(&n)).map(|l| swatch(Some(&l)))])).collect::<Vec<_>>())),
+        "luts" => Ok(json!(lut_names().into_iter().map(|n| json!([n, picture(&lut_dir().join(&n))])).collect::<Vec<_>>())),
         "folder" => {
             std::fs::create_dir_all(lut_dir()).map_err(|e| e.to_string())?;
             open(&lut_dir().to_string_lossy());
