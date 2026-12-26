@@ -25,13 +25,44 @@ a:focus-visible{outline:3px solid #fff;outline-offset:2px}
 #clip{position:absolute;inset:0}
 #stage iframe{position:absolute;inset:0;width:1120px;height:880px;border:0;background:#000;pointer-events:auto;color-scheme:normal}
 #stage iframe.plug{inset:auto;transform-origin:0 0;color-scheme:dark}
-fieldset{border:0;padding:0;margin-top:32px;font-size:15px}
-legend{margin:0 auto 8px;padding:0}
-#apps{display:inline-flex;height:36px;padding:2px;border-radius:18px;background:rgba(255,255,255,.28)}
-#apps label{display:flex;align-items:center;padding:0 16px;border-radius:16px;white-space:nowrap}
-#apps input{position:absolute;opacity:0;pointer-events:none}
-#apps label:has(:checked){background:rgba(255,255,255,.75);font-weight:500}
-#apps label:has(:focus-visible){outline:3px solid #fff;outline-offset:2px}
+#wins{position:absolute;inset:0;isolation:isolate;pointer-events:none}
+.win{position:absolute;display:flex;flex-direction:column;overflow:hidden;border-radius:12px;pointer-events:auto;font-size:13px;line-height:20px;--bg:#fff;--side:#f1f3f4;--sk:#dfe3e5;--hi:#eef0f1;--line:rgba(16,32,44,.1);background:var(--bg);color:#10202c;box-shadow:0 0 0 .5px rgba(0,0,0,.4),0 16px 40px rgba(16,32,44,.35);transition:box-shadow .2s}
+.win.back{box-shadow:0 0 0 .5px rgba(0,0,0,.3),0 8px 16px rgba(16,32,44,.2)}
+.win.obsidian,.win.ableton,.win.resolve,.win.affinity{--bg:#1e1e1e;--side:#262626;--sk:#383838;--hi:#454545;--line:rgba(255,255,255,.08);color:#dadada}
+.win.claude{--bg:#faf9f5;--side:#f0eee6;--sk:#e3e0d5;--hi:#eeebe2}
+.bar{position:relative;flex:none;height:40px;display:flex;align-items:center;justify-content:center;font-weight:500;background:var(--side);border-bottom:1px solid var(--line);touch-action:none}
+.back .bar{color:color-mix(in srgb,currentColor 55%,transparent)}
+.bar button{position:absolute;left:6px;top:6px;width:28px;height:28px;padding:8px;border:0;border-radius:14px;background:#ff5f57 content-box;cursor:default}
+.back .bar button:not(:hover){background-color:var(--sk)}
+.bar button:hover{background-color:#e0443e}
+.in{flex:1;min-height:0;display:flex}
+.side{flex:none;width:28%;max-width:200px;padding:16px;display:flex;flex-direction:column;gap:16px;background:var(--side);border-right:1px solid var(--line)}
+.page,.chat{flex:1;min-width:0;padding:32px 40px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.chat{padding-bottom:16px}
+.sk{flex:none;height:12px;border-radius:6px;background:linear-gradient(90deg,var(--sk) 40%,var(--hi) 50%,var(--sk) 60%) 100% 0/300% 100%;animation:load 1.6s linear 5}
+@keyframes load{from{background-position:100% 0}to{background-position:0 0}}
+.sk.big{height:28px;border-radius:8px;margin-bottom:8px}.sk.mid{height:18px}
+.gap{height:8px;flex:none}
+.ask{align-self:flex-end;width:52%;padding:16px;border-radius:16px;background:var(--side);display:flex;flex-direction:column;gap:12px;margin:4px 0;flex:none}
+.box{margin-top:auto;flex:none;height:56px;padding:0 12px 0 20px;border-radius:20px;border:1px solid var(--line);background:#fff;display:flex;align-items:center;justify-content:space-between}
+.sk.go{width:32px;height:32px;border-radius:10px;background:#d97757;animation:none}
+.tiles{flex:1;padding:24px;display:grid;grid-template-columns:repeat(4,1fr);gap:24px;align-content:start}
+.tiles>div{display:flex;flex-direction:column;align-items:center;gap:12px}
+.sk.pic{width:64px;height:64px;border-radius:12px}
+.lanes{flex:1;padding:16px;display:flex;flex-direction:column;gap:8px}
+.lanes>div{flex:1;display:flex;gap:8px}.lanes>div>div:last-child{flex:1}
+.sk.head{width:96px;height:100%}.sk.clip{height:100%}
+.sk.view{width:100%;height:60%;border-radius:8px}.sk.tall{height:100%}
+#taskbar{position:absolute;left:50%;bottom:12px;transform:translateX(-50%) scale(var(--z,1));transform-origin:50% 100%;display:flex;gap:8px;padding:8px 8px 12px;border-radius:22px;background:rgba(255,255,255,.3);box-shadow:0 0 0 .5px rgba(16,32,44,.25);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)}
+#taskbar button{position:relative;padding:0;border:0;background:none;font:500 13px/20px inherit;font-family:inherit;color:#fff}
+#taskbar i{display:grid;place-items:center;width:52px;height:52px;border-radius:14px;color:#000;transition:filter .15s}
+#taskbar button:active i{filter:brightness(.75)}
+#taskbar svg{width:28px;height:28px}
+#taskbar span{position:absolute;left:50%;bottom:72px;transform:translateX(-50%);padding:4px 12px;border-radius:8px;background:#10202c;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .12s}
+#taskbar button:hover span,#taskbar button:focus-visible span{opacity:1}
+#taskbar button[data-open]::after{content:"";position:absolute;left:50%;bottom:-8px;width:4px;height:4px;margin-left:-2px;border-radius:2px;background:#10202c}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px;border-radius:14px}
+@media (prefers-reduced-motion:reduce){.sk{animation:none}}
 .corner{position:absolute;pointer-events:none;background:#000;display:none}
 </style>
 </head>
@@ -41,11 +72,12 @@ legend{margin:0 auto 8px;padding:0}
   <div id="menubar"><span id="front">Finder</span><span id="clock"></span></div>
   <main>
     <h1>Ledge</h1>
-    <p id="tip">Move the pointer up to the notch. Hold it to pick it up and carry it anywhere. Everything in it is made up.</p>
+    <p id="tip">Move the pointer up to the notch. Open an app from the bottom of the screen, and its plugin moves next to Home.</p>
     <a href="https://github.com/Goodmancov2/Ledge/releases/latest/download/Ledge.dmg">Download for Mac</a>
     <a href="https://github.com/Goodmancov2/Ledge">View on GitHub</a>
-    <fieldset><legend>App in front</legend><div id="apps"></div></fieldset>
   </main>
+  <div id="wins"></div>
+  <nav id="taskbar" aria-label="Apps"></nav>
   <div id="stage">
     <svg id="under" width="1120" height="880" aria-hidden="true"><path id="shade" fill="#000"/></svg>
     <div id="clip"><iframe id="app" title="Ledge"></iframe></div>
@@ -55,5 +87,6 @@ legend{margin:0 auto 8px;padding:0}
 <script src="plugins.js"></script>
 <script src="demo-plugins.js"></script>
 <script src="demo.js"></script>
+<script src="desk.js"></script>
 </body>
 </html>

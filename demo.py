@@ -13,6 +13,10 @@ bridge = """<script>
 // The Mac app answers these messages in Rust; here the page around this frame does.
 window.webkit = { messageHandlers: { ledge: { postMessage: s => parent.fromLedge(JSON.parse(s)) } } };
 window.ICONS = %s;
+// The demo never takes a real address or token: these boxes hold placeholders and can't be typed in.
+new MutationObserver(() => document.querySelectorAll('.homeset input:not([readonly])').forEach((i, n) => {
+  i.readOnly = true; i.value = n ? 'placeholder-token' : 'http://homeassistant.local:8123'; i.title = 'A placeholder. The demo can\u2019t connect to a real home';
+})).observe(document, { childList: true, subtree: true });
 </script>
 <script>""" % json.dumps(icons)
 # Safari's name for San Francisco means nothing to other browsers.

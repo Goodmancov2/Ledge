@@ -44,7 +44,7 @@ const Plug = (() => {
     'light.bedroom_lamp': lamp('Bedroom lamp', 'off', 30), 'cover.bedroom_curtains': { s: 'closed', a: { friendly_name: 'Bedroom curtains', current_position: 0, device_class: 'curtain' } }, 'climate.bedroom': { s: 'off', a: { friendly_name: 'Bedroom heating', current_temperature: 18, temperature: null } },
   };
   const ROOMS = [['living', 'Living room', /living/], ['kitchen', 'Kitchen', /kitchen/], ['bedroom', 'Bedroom', /bedroom/]], inRoom = re => Object.keys(THINGS).filter(k => re.test(k));
-  const AT = 'A made-up home', FORM = { error: 'This demo has no real home to connect to, so don’t type a real token here.' };
+  const AT = 'http://homeassistant.local:8123, a placeholder', FORM = { error: 'These are placeholders. This demo can’t connect to a real home.' };
   let home = { at: AT };
   function house(m) {
     if (m.do === 'connect') { emit('connect', true); return null; }
@@ -99,6 +99,8 @@ const Plug = (() => {
       if (what === 'shelf') no('There are no .cube files on the shelf');
       if (what === 'apply') return null;
     }
+    // Whatever else a plugin asks of its app opens the placeholder one.
+    const its = offers.find(o => o.id === id)?.app; if (its && !['hold', 'folder'].includes(what)) { Desk.launch(its); return null; }
     return only();
   }
   const COLOURS = [['#f2b84b', '#2f6f7e', '#1d6a8a'], ['#c8553d', '#e8b088', '#8f3526'], ['#a9c2a4', '#4f8a62', '#2e6040']];
@@ -110,19 +112,9 @@ const Plug = (() => {
   const about = o => { const p = packs[o.id]; return { key: o.id, name: o.name, version: o.version, height: p.height, about: o.about, hosts: o.hosts, lights: !!o.lights, home: !!o.home, app: o.app || '', glance: !!p.glance, repo: '', net: true, min: o.min_ledge, max: o.max_ledge, readme: o.readme || '', beta: !!o.beta, misfit: null, icon: 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(p.icon))) }; };
   function tell(error = '') { emit('plugins', { have: offers.filter(o => have.includes(o.id)).map(about), offers: looked ? offers.filter(o => !have.includes(o.id)).map(about) : [], looked, busy, error, others, repos, home }); emit('live', have.includes('ableton') ? LIVE : { found: false }); desk(); }
 
-  // ---- the app in front, chosen on the desk
-  const NAMES = { ableton: 'Ableton Live', obsidian: 'Obsidian', resolve: 'DaVinci Resolve', affinity: 'Affinity', claude: 'Claude' };
-  let front = 'obsidian';
-  function desk() {
-    const all = ['', ...offers.filter(o => o.app && have.includes(o.id)).map(o => o.app)]; if (!all.includes(front)) front = '';
-    const k = all.join(); if ($('apps').dataset.is !== k) {
-      $('apps').dataset.is = k;
-      $('apps').replaceChildren(...all.map(a => { const l = document.createElement('label'), i = document.createElement('input'); Object.assign(i, { type: 'radio', name: 'app', value: a, onchange: () => { front = a; desk(); } }); l.append(i, NAMES[a] || 'Finder'); return l; }));
-    }
-    $('apps').querySelectorAll('input').forEach(i => i.checked = i.value === front);
-    $('front').textContent = NAMES[front] || 'Finder'; sayFront();
-  }
-  const sayFront = () => emit('front', front || null);
+  // The apps on the desk, with their plugins' icons.
+  const desk = () => Desk.set(offers.filter(o => o.app && have.includes(o.id)).map(o => o.app), Object.fromEntries(offers.filter(o => o.app).map(o => [o.app, packs[o.id].icon])));
+  const sayFront = () => emit('front', Desk.front() || null);
 
   // ---- the page of one plugin
   const SHIM = `window.webkit={messageHandlers:{plugin:{postMessage:s=>parent.postMessage({say:JSON.parse(s)},'*')}}};

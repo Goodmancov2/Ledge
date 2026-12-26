@@ -292,6 +292,5 @@ function resize() {
   Object.assign($('desk').style, { width: view.w + 'px', height: view.h + 'px', transform: `scale(${z})` });
   layout(false);
 }
-if (matchMedia('(hover:none)').matches) { P.open_on = 'click'; $('tip').textContent = 'Tap the notch to open it. Everything in it is made up.'; }
+if (matchMedia('(hover:none)').matches) { P.open_on = 'click'; $('tip').textContent = 'Tap the notch to open it. Open an app below, and its plugin moves next to Home.'; }
 addEventListener('resize', resize); resize();
-frame.src = 'app.html';   // last, so everything here is ready for it
