@@ -4,8 +4,10 @@ mod img;
 mod media;
 mod screens;
 mod shape;
+mod signed;
 mod sys;
 mod timers;
+mod update;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -79,6 +81,8 @@ struct Prefs {
     main_screen: String,
     /// Other screens with a dock of their own.
     more_screens: Vec<String>,
+    /// Look for a new version once a day.
+    updates: bool,
 }
 
 impl Default for Prefs {
@@ -109,6 +113,7 @@ impl Default for Prefs {
             home_after: 5.0,
             main_screen: String::new(),
             more_screens: vec![],
+            updates: true,
         }
     }
 }
@@ -299,7 +304,7 @@ fn each_dock(f: impl Fn()) {
 
 /// Sends an event to every dock.
 pub fn emit(kind: &str, v: &Value) {
-    if ["media", "events", "stats", "volume"].contains(&kind) {
+    if ["media", "events", "stats", "volume", "update"].contains(&kind) {
         LAST.with_borrow_mut(|l| {
             let mut v = v.clone();
             // Artwork is only sent when it changes.
@@ -788,6 +793,7 @@ fn apply_prefs() {
             old.stop();
         }
     }
+    update::DAILY.store(p.updates, std::sync::atomic::Ordering::Relaxed);
     each_dock(|| dress(&p));
 }
 
@@ -1228,6 +1234,11 @@ fn toggle() {
     }
 }
 
+pub fn quit() {
+    sys::set_awake(false);
+    NSApplication::sharedApplication(mtm()).terminate(None);
+}
+
 fn login_enabled() -> bool {
     unsafe { SMAppService::mainAppService().status() == SMAppServiceStatus::Enabled }
 }
@@ -1432,10 +1443,9 @@ fn on_message(m: Value) {
         }
         #[cfg(debug_assertions)]
         "log" => eprintln!("{arg}"),
-        "quit" => {
-            sys::set_awake(false);
-            NSApplication::sharedApplication(mtm()).terminate(None);
-        }
+        "updateLook" => drop(std::thread::spawn(|| update::look(true))),
+        "updateInstall" => drop(std::thread::spawn(update::install)),
+        "quit" => quit(),
         other => eprintln!("ledge: unknown message {other}"),
     }
 }
@@ -1677,6 +1687,7 @@ fn main() {
 
     match_screens();
     apply_prefs();
+    update::start();
     watch_pointer();
     media::start();
     sys::start();

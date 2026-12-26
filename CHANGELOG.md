@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- Updates from GitHub: Ledge looks once a day and installs only when you say so. It refuses anything that isn't signed by its maker
+- Fixed a bar that flashed across the clipboard while it opened
+
 ## 0.3.0
 
 - Notch and pill now flow into each other

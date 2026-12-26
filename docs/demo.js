@@ -1,10 +1,11 @@
 // Stands in for the Mac side of Ledge: the shape, its springs, and made-up music, files,
 // events and clipboard entries. The interface itself is the app's own (see demo.py).
 const W = 1120, H = 880, OVER = 8, EAR = 10, TRAY = { w: 456, h: 104 }, BAR = 30, NOTCH = 190;
+const VERSION = document.documentElement.dataset.version;
 const $ = id => document.getElementById(id), stage = $('stage'), frame = $('app');
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), now = () => performance.now() / 1000;
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
-const PREFS = { shape: 'notch', pill_gap: 10, open_on: 'hover', show_music: true, show_timers: true, over_fullscreen: true, sound: 'Glass', record_clips: true, max_clips: 60, focus: 25, rest: 5, long_rest: 15, pomo_auto: false, ripple: true, x: 0, notch_w: 0, notch_h: 0, pill_w: 0, pill_h: 0, scale: 1, corners: false, corner_radius: 20, home_after: 5, main_screen: '', more_screens: [] };
+const PREFS = { shape: 'notch', pill_gap: 10, open_on: 'hover', show_music: true, show_timers: true, over_fullscreen: true, sound: 'Glass', record_clips: true, max_clips: 60, focus: 25, rest: 5, long_rest: 15, pomo_auto: false, ripple: true, x: 0, notch_w: 0, notch_h: 0, pill_w: 0, pill_h: 0, scale: 1, corners: false, corner_radius: 20, home_after: 5, main_screen: '', more_screens: [], updates: true };
 let P = { ...PREFS }, view = { w: 0, h: 0, z: 1 }, mouse = { x: -99, y: -99, down: false }, ready = false;
 let open = false, adjust = false, pinned = false, inside = false, away = null, landing = false, carry = null, carried = -9, grab = null, unused = 0, left = 0, stay = 0;
 let fit = [NOTCH, 60], size = [620, 204], area = { x: 0, y: 0, w: 0, h: 0 };
@@ -183,7 +184,7 @@ window.fromLedge = m => {
       setTimeout(() => {
         ready = true; const w = frame.contentWindow;
         for (const e of ['pointermove', 'pointerdown', 'pointerup']) w.addEventListener(e, v => point(v.clientX + to.x, v.clientY + to.y, e, v), true);
-        emit('symbols', w.ICONS); emit('prefs', P); layout(false); emit('shelf', shelf); sendTimers(); emit('clips', clips); emit('events', events()); media(true); emit('login', false);
+        emit('symbols', w.ICONS); emit('prefs', P); layout(false); emit('shelf', shelf); sendTimers(); emit('clips', clips); emit('events', events()); media(true); emit('login', false); emit('update', { state: 'idle', here: VERSION });
         emit('stats', { cpu: 9, mem: 54, battery: { pct: 82 }, awake });
       }); break;
     case 'closedWidth': { const n = [Math.round(m.v), Math.round(m.min)]; if (n + '' !== fit + '') { fit = n; if (!open) layout(!grab); } break; }
@@ -219,6 +220,7 @@ window.fromLedge = m => {
     case 'eventsUnhide': gone = []; emit('events', events()); break;
     case 'awake': awake = on; break;
     case 'login': only(); emit('login', false); break;
+    case 'updateLook': emit('update', { state: 'looking', here: VERSION }); setTimeout(() => emit('update', { state: 'current', here: VERSION }), 700); break;
     case 'key': case 'volume': case 'mute': break;
     default: only();
   }

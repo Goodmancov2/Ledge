@@ -87,9 +87,11 @@ body:not(.hole) .tab[aria-selected=true] span+span{display:block}
 .btn:hover{background:var(--f2)}
 .btn.go{background:#fff;color:#000}
 .btn.go:hover{background:#dcdce0}
+.notes{padding:0 16px 12px;font-size:12px;line-height:18px;color:var(--t2);white-space:pre-line;user-select:text;-webkit-user-select:text}
+#gear{position:relative}#gear.news::after{content:'';position:absolute;right:6px;top:6px;width:6px;height:6px;border-radius:3px;background:var(--t1)}
 .btn:disabled{color:var(--t2);background:none}
 .btn.sure{background:var(--stop);color:#000}
-.scroll{overflow-y:auto;overscroll-behavior:contain}
+.scroll{overflow:hidden auto;overscroll-behavior:contain}
 .scroll::-webkit-scrollbar{width:8px}
 .scroll::-webkit-scrollbar-thumb{background:var(--f2);border-radius:4px;border:2px solid #000}
 
@@ -188,7 +190,6 @@ body.open.drop #dropzone{display:grid}
 .tm.ring>.num{width:auto;min-width:64px}
 .tm .lb{min-width:0}
 .tm .acts{flex:none}
-#timers{overflow-x:hidden}
 .dots{display:flex;gap:4px;margin-top:4px}
 .dots i{width:6px;height:6px;border-radius:3px;background:var(--f2)}
 .dots i.on{background:var(--timer)}
@@ -424,7 +425,7 @@ const resized = new ResizeObserver(es => es.forEach(e => e.target.place?.(false)
 
 const press = (b, on) => b.setAttribute('aria-pressed', !!on);
 
-const S = { open: false, base: 190, hole: 0, tab: 'now', media: {}, art: '', mediaAt: 0, shelf: [], clips: [], sel: -1, rows: 0, screens: [], notch: true, side: 0, k: 1, big: false, only: 'all', timers: [], events: { access: 'ok', list: [] }, prefs: {}, login: false };
+const S = { open: false, base: 190, hole: 0, tab: 'now', media: {}, art: '', mediaAt: 0, shelf: [], clips: [], sel: -1, rows: 0, update: { state: 'idle' }, screens: [], notch: true, side: 0, k: 1, big: false, only: 'all', timers: [], events: { access: 'ok', list: [] }, prefs: {}, login: false };
 
 let shown = []; // clipboard rows after search
 
@@ -780,7 +781,12 @@ function prefs() {
   const quit = el('button', 'btn', 'Quit'); quit.onclick = () => send('quit');
   const cal = S.events.access === 'ok' ? el('span', 'v', 'On') : S.events.access === 'denied' ? el('span', 'v', 'Allow in System Settings') : el('button', 'btn', 'Allow');
   if (S.events.access === 'ask') cal.onclick = () => send('calendar');
+  const U = S.update, busy = U.state === 'fetching' || U.state === 'looking', ub = btn(U.version ? (U.state === 'fetching' ? 'Updating…' : 'Update and reopen') : U.state === 'looking' ? 'Checking…' : 'Check now', () => send(U.version ? 'updateInstall' : 'updateLook'));
+  ub.disabled = busy; if (U.version && !busy) ub.classList.add('go');
+  const news = U.version ? 'Ledge ' + U.version + ' is ready' : 'Ledge ' + (U.here || ''), said = U.state === 'failed' ? U.error : U.version ? 'You have ' + U.here : U.state === 'current' ? 'Up to date' : null;
+  const upd = el('div', 'group', null, [set(news, ub, said), U.version && U.notes ? el('div', 'notes', U.notes.replace(/^- /gm, '• ')) : null, U.version ? null : flag('updates', 'Check for updates daily', 'Asks GitHub. Nothing installs until you say so')]);
   $('prefs').replaceChildren(...[
+    U.version ? upd : null,
     el('div', 'group', null, [
       row('Shape', seg('shape', [['notch', 'Notch'], ['pill', 'Pill']])),
       row('Home position and size', el('div', 'row', null, [btn('Reset', () => { send('resetPlace'); toast('Back to default'); }), btn('Adjust', () => send('adjust', { v: true }))])),
@@ -817,7 +823,8 @@ function prefs() {
       S.events.hidden ? row('Hidden events', back) : null,
       set('Open at login', sw(S.login, v => send('login', { v }), 'Open at login')),
       row('Keyboard shortcut', el('span', 'v', '⌃⌥D')),
-      row('Ledge', quit)])].filter(Boolean));
+      row('Ledge', quit)]),
+    U.version ? null : upd].filter(Boolean));
   $('prefs').scrollTop = at;
 }
 
@@ -904,6 +911,7 @@ const ON = {
   screens(v) { const n = JSON.stringify(v) !== JSON.stringify(S.screens); S.screens = v; if (n) prefs(); },
   pin: setPin,
   login(v) { S.login = v; prefs(); },
+  update(v) { S.update = v; gearB.classList.toggle('news', !!v.version); gearB.title = v.version ? 'Settings, update ready' : 'Settings'; gearB.setAttribute('aria-label', gearB.title); prefs(); },
   volume(v) { const no = v.level == null; $('volRow').hidden = no; $('mute').hidden = no; $('vol').value = v.level ?? 0; paint($('vol')); press($('mute'), v.muted); },
   stats(v) { $('cpuN').textContent = Math.round(v.cpu) + '%'; $('memN').textContent = Math.round(v.mem) + '%'; press($('awake'), v.awake); $('batt').hidden = !v.battery; if (v.battery) $('battN').textContent = v.battery.pct + '%'; },
 };

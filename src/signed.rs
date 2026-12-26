@@ -1,0 +1,86 @@
+//! Files published on GitHub that Ledge will only trust when they carry its signature.
+//! The private key never leaves the maker's Mac, so a stolen GitHub account is not enough.
+
+use sha2::{Digest, Sha256};
+use std::process::{Command, Stdio};
+
+/// Made by `examples/sign.rs new`. Its private half is in the Keychain of the Mac that publishes.
+const KEY: &str = include_str!("../update-key.pub");
+
+/// Checks that `body` was signed for this `purpose`, so one kind of file can't stand in for another.
+pub fn check(purpose: &str, body: &[u8], sig: &[u8]) -> Result<(), String> {
+    check_with(KEY, purpose, body, sig)
+}
+
+pub fn check_with(key: &str, purpose: &str, body: &[u8], sig: &[u8]) -> Result<(), String> {
+    let bad = |_| "It isn't signed by Ledge's maker. Nothing was changed.".to_string();
+    let key = ed25519_compact::PublicKey::from_slice(&unhex(key)).map_err(bad)?;
+    let sig = ed25519_compact::Signature::from_slice(&unhex(std::str::from_utf8(sig).unwrap_or(""))).map_err(bad)?;
+    key.verify(message(purpose, body), &sig).map_err(bad)
+}
+
+pub fn message(purpose: &str, body: &[u8]) -> Vec<u8> {
+    [purpose.as_bytes(), b"\n", body].concat()
+}
+
+pub fn unhex(s: &str) -> Vec<u8> {
+    let s = s.trim().as_bytes();
+    s.chunks(2).map_while(|c| std::str::from_utf8(c).ok().and_then(|c| u8::from_str_radix(c, 16).ok())).collect()
+}
+
+pub fn sha256(b: &[u8]) -> String {
+    Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Downloads over https only, redirects included. Tests may use local files.
+pub fn fetch(url: &str, max: u64) -> Result<Vec<u8>, String> {
+    let protocols = if cfg!(debug_assertions) { "=https,file" } else { "=https" };
+    let out = Command::new("/usr/bin/curl")
+        // -q: ignore any .curlrc
+        .args(["-q", "-fsSL", "--proto", protocols, "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "15", "--max-time", "120"])
+        .args(["-A", "Ledge", "--max-filesize", &max.to_string(), "--", url])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    match out.status.code() {
+        Some(0) if out.stdout.len() as u64 <= max => Ok(out.stdout),
+        Some(22) => Err("GitHub doesn't have that file just now. Try again later.".into()),
+        Some(0 | 63) => Err("The download is bigger than expected. Nothing was changed.".into()),
+        _ => Err("GitHub can't be reached. Check your internet connection.".into()),
+    }
+}
+
+/// "1.2.3" as numbers. Anything else is refused.
+pub fn version(s: &str) -> Option<[u32; 3]> {
+    let v: Vec<u32> = s.split('.').map(|p| p.parse().ok().filter(|_| p.bytes().all(|b| b.is_ascii_digit()))).collect::<Option<_>>()?;
+    v.try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_right_signature_passes() {
+        let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let (mine, other) = (ed25519_compact::KeyPair::from_seed([7; 32].into()), ed25519_compact::KeyPair::from_seed([8; 32].into()));
+        let key = hex(&mine.pk[..]);
+        let sig = hex(&mine.sk.sign(message("a", b"body"), None)[..]);
+        assert!(check_with(&key, "a", b"body", sig.as_bytes()).is_ok());
+        assert!(check_with(&key, "a", b"bodY", sig.as_bytes()).is_err());
+        assert!(check_with(&key, "b", b"body", sig.as_bytes()).is_err());
+        assert!(check_with(&key, "a", b"body", hex(&other.sk.sign(message("a", b"body"), None)[..]).as_bytes()).is_err());
+        for junk in ["", "zz", "00"] {
+            assert!(check_with(&key, "a", b"body", junk.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn versions() {
+        assert!(version("0.10.0") > version("0.9.9"));
+        for bad in ["1.2", "1.2.3.4", "1.2.x", "../1.2.3", "+1.2.3", ""] {
+            assert_eq!(version(bad), None, "{bad}");
+        }
+    }
+}

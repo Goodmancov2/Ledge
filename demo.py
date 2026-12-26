@@ -17,3 +17,7 @@ window.ICONS = %s;
 html = (here / "ui/index.html").read_text()
 assert html.count("<script>") == 1
 (here / "docs/app.html").write_text("<!-- Made by demo.py from ui/index.html. Icons: Lucide, ISC licence, see icons/LICENSE -->\n" + html.replace("<script>", bridge, 1))
+
+version = re.search(r'^version = "(.*)"', (here / "Cargo.toml").read_text(), re.M)[1]
+page = here / "docs/index.html"
+page.write_text(re.sub(r'<html lang="en"[^>]*>', f'<html lang="en" data-version="{version}">', page.read_text(), count=1))
