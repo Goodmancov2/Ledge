@@ -1,6 +1,10 @@
 //! Plugins: one extra tab each. A plugin is a page in a web view of its own that has no way to the
 //! internet, the disk or the rest of Ledge. What it may do goes through `asked` and is checked there
 //! against what was agreed when it was installed.
+//!
+//! Plugins from repositories the user added are not checked by anyone, so they get less: no internet
+//! until it is switched on, the keyboard only after a click, no links, less storage and fewer requests.
+//! Ledge draws a notice above their page where they can't reach it.
 
 use crate::{at_dock, close, emit, on_main, signed, state_file, ui, PerDock, ALLOW_KEY, HERE, OPEN};
 use objc2::rc::Retained;
@@ -14,6 +18,7 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 const API: u32 = 1;
 const SHOP: &str = "https://raw.githubusercontent.com/Goodmancov2/Ledge-Plugins/main/dist";
@@ -39,9 +44,36 @@ pub struct Plugin {
     html: String,
 }
 
-/// An entry in the official list.
+/// An installed plugin and where it came from.
+#[derive(Clone)]
+struct Have {
+    /// Names its folder and tab. For official plugins it is their id.
+    key: String,
+    p: Plugin,
+    from: Origin,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct Origin {
+    /// "owner/name", or empty for official plugins.
+    repo: String,
+    /// Whether an unverified plugin may use its hosts.
+    net: bool,
+}
+
+impl Have {
+    fn official(&self) -> bool {
+        self.from.repo.is_empty()
+    }
+}
+
+/// An entry in a repository's list.
 #[derive(Deserialize, Clone)]
 struct Offer {
+    /// Filled in by Ledge, never read from the list.
+    #[serde(skip)]
+    repo: String,
     id: String,
     name: String,
     version: String,
@@ -53,12 +85,6 @@ struct Offer {
     sha256: String,
 }
 
-#[derive(Deserialize)]
-struct Shop {
-    sig: String,
-    body: String,
-}
-
 /// The page on show in one dock. It is thrown away when the tab or the dock closes.
 pub struct Page {
     id: String,
@@ -67,10 +93,14 @@ pub struct Page {
 }
 
 thread_local! {
-    static HAVE: RefCell<Vec<Plugin>> = const { RefCell::new(vec![]) };
+    static HAVE: RefCell<Vec<Have>> = const { RefCell::new(vec![]) };
     static OFFERS: RefCell<Vec<Offer>> = const { RefCell::new(vec![]) };
     static TURN: Cell<u64> = const { Cell::new(0) };
     static WAITING: Cell<u32> = const { Cell::new(0) };
+    /// When unverified plugins last asked for something from the internet.
+    static ASKS: RefCell<Vec<Instant>> = const { RefCell::new(vec![]) };
+    /// The last real click in a plugin page.
+    static CLICK: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 fn folder() -> PathBuf {
@@ -79,6 +109,39 @@ fn folder() -> PathBuf {
 
 fn id_ok(s: &str) -> bool {
     (1..=24).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// "owner/name", from that or a GitHub address.
+pub fn repo_from(s: &str) -> Option<String> {
+    let s = s.trim().trim_end_matches('/');
+    let s = s.strip_prefix("https://").unwrap_or(s);
+    let s = s.strip_prefix("github.com/").unwrap_or(s);
+    let (owner, name) = s.split_once('/')?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let ok = (1..=39).contains(&owner.len())
+        && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && (1..=100).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        && !name.starts_with('.');
+    ok.then(|| format!("{owner}/{name}"))
+}
+
+/// Folder and tab name. An underscore can't be in an official id, so nothing can pose as one.
+fn key_for(repo: &str, id: &str) -> String {
+    if repo.is_empty() {
+        id.into()
+    } else {
+        format!("u_{}", &signed::sha256(format!("{}/{id}", repo.to_lowercase()).as_bytes())[..16])
+    }
+}
+
+fn key_ok(s: &str) -> bool {
+    id_ok(&s.replacen("u_", "", 1))
+}
+
+/// Text from a stranger's list, without characters that hide or reorder what is shown.
+fn plain(s: &str, max: usize) -> String {
+    s.chars().filter(|c| c.is_alphanumeric() || " -&'’.,()%/°".contains(*c)).take(max).collect()
 }
 
 /// A plain public host name: no ports, numbers-only addresses, wildcards or local names.
@@ -116,14 +179,27 @@ impl Plugin {
 }
 
 pub fn start() {
-    let mut all: Vec<Plugin> = std::fs::read_dir(folder())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|d| Plugin::read(&std::fs::read(d.path().join("plugin.json")).ok()?).ok().filter(|p| d.file_name().to_str() == Some(&p.id)))
-        .collect();
-    all.sort_by(|a, b| a.name.cmp(&b.name));
+    let read = |d: std::fs::DirEntry| {
+        let mut p = Plugin::read(&std::fs::read(d.path().join("plugin.json")).ok()?).ok()?;
+        let from: Origin = std::fs::read(d.path().join("from.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let key = d.file_name().to_str()?.to_string();
+        if !from.repo.is_empty() {
+            p.name = plain(&p.name, 24);
+        }
+        (key == key_for(&from.repo, &p.id)).then_some(Have { key, p, from })
+    };
+    let mut all: Vec<Have> = std::fs::read_dir(folder()).into_iter().flatten().flatten().filter_map(read).collect();
+    all.sort_by(|a, b| (!a.official(), &a.p.name).cmp(&(!b.official(), &b.p.name)));
     HAVE.set(all);
+}
+
+/// Unverified plugins only count while other repositories are allowed and theirs is on the list.
+fn usable(h: &Have) -> bool {
+    h.official() || crate::st(|s| s.saved.other_repos && s.saved.repos.iter().any(|r| r.eq_ignore_ascii_case(&h.from.repo)))
+}
+
+fn find(key: &str) -> Option<Have> {
+    HAVE.with_borrow(|h| h.iter().find(|h| h.key == key).cloned()).filter(usable)
 }
 
 /// Tells the docks which plugins there are.
@@ -133,15 +209,21 @@ pub fn tell() {
 
 fn tell_with(busy: &str, error: &str) {
     use base64::{engine::general_purpose::STANDARD, Engine};
-    let have = HAVE.with_borrow(|h| h.iter().map(|p| json!({"id": p.id, "name": p.name, "version": p.version, "height": p.height, "hosts": p.hosts, "icon": format!("data:image/svg+xml;base64,{}", STANDARD.encode(&p.icon))})).collect::<Vec<_>>());
-    let offers = OFFERS.with_borrow(|o| {
+    let all: Vec<Have> = HAVE.with_borrow(|h| h.clone()).into_iter().filter(usable).collect();
+    let have: Vec<Value> = all
+        .iter()
+        .map(|h| json!({"key": h.key, "name": h.p.name, "version": h.p.version, "height": h.p.height, "hosts": h.p.hosts, "repo": h.from.repo, "net": h.official() || h.from.net, "icon": format!("data:image/svg+xml;base64,{}", STANDARD.encode(&h.p.icon))}))
+        .collect();
+    let offers: Vec<Value> = OFFERS.with_borrow(|o| {
         o.iter()
-            .filter(|o| HAVE.with_borrow(|h| h.iter().find(|p| p.id == o.id).is_none_or(|p| signed::version(&o.version) > signed::version(&p.version))))
-            .map(|o| json!({"id": o.id, "name": o.name, "version": o.version, "about": o.about, "hosts": o.hosts, "links": o.links}))
-            .collect::<Vec<_>>()
+            .map(|o| (key_for(&o.repo, &o.id), o))
+            .filter(|(k, o)| all.iter().find(|h| h.key == *k).is_none_or(|h| signed::version(&o.version) > signed::version(&h.p.version)))
+            .map(|(k, o)| json!({"key": k, "name": o.name, "version": o.version, "about": o.about, "hosts": o.hosts, "repo": o.repo}))
+            .collect()
     });
     let looked = OFFERS.with_borrow(|o| !o.is_empty());
-    emit("plugins", &json!({"have": have, "offers": offers, "looked": looked, "busy": busy, "error": error}));
+    let (allowed, repos) = crate::st(|s| (s.saved.other_repos, s.saved.repos.clone()));
+    emit("plugins", &json!({"have": have, "offers": offers, "looked": looked, "busy": busy, "error": error, "others": allowed, "repos": repos}));
 }
 
 fn shop() -> String {
@@ -152,51 +234,147 @@ fn shop() -> String {
     SHOP.into()
 }
 
-fn read_shop(b: &[u8]) -> Result<Vec<Offer>, String> {
+/// Where a repository keeps its packed plugins.
+fn base(repo: &str) -> String {
+    #[cfg(debug_assertions)]
+    if let (false, Ok(s)) = (repo.is_empty(), std::env::var("LEDGE_OTHER")) {
+        return s;
+    }
+    if repo.is_empty() {
+        shop()
+    } else {
+        format!("https://raw.githubusercontent.com/{repo}/HEAD/dist")
+    }
+}
+
+/// Reads a list. The official one must be signed; others only have GitHub's word for who wrote them.
+fn read_list(repo: &str, b: &[u8]) -> Result<Vec<Offer>, String> {
     #[derive(Deserialize)]
     struct List {
         plugins: Vec<Offer>,
     }
-    let s: Shop = serde_json::from_slice(b).map_err(|_| "The list of plugins couldn't be read. Try again later.")?;
-    signed::check("ledge plugins", s.body.as_bytes(), s.sig.as_bytes())?;
-    let l: List = serde_json::from_str(&s.body).map_err(|_| "The list of plugins needs a newer Ledge.")?;
-    Ok(l.plugins.into_iter().filter(|o| o.api == API && id_ok(&o.id) && signed::version(&o.version).is_some() && o.size <= MAX_PACKAGE).collect())
+    #[derive(Deserialize)]
+    struct Loose {
+        body: String,
+    }
+    let bad = |_| "The list of plugins couldn't be read".to_string();
+    let body = if repo.is_empty() { signed::open("ledge plugins", b)? } else { serde_json::from_slice::<Loose>(b).map_err(bad)?.body };
+    let l: List = serde_json::from_str(&body).map_err(bad)?;
+    let ok = |o: &Offer| o.api == API && id_ok(&o.id) && signed::version(&o.version).is_some() && o.size <= MAX_PACKAGE && o.hosts.iter().all(|h| host_ok(h));
+    let mut l: Vec<Offer> = l.plugins.into_iter().filter(ok).take(50).collect();
+    for o in &mut l {
+        o.repo = repo.into();
+        if !repo.is_empty() {
+            (o.name, o.about) = (plain(&o.name, 24), plain(&o.about, 100));
+        }
+    }
+    Ok(l)
 }
 
-/// Fetches the official list. Only when someone asks to see it.
+/// Fetches the lists. Only when someone opens the Plugins page or adds a repository.
 pub fn browse() {
     tell_with("list", "");
-    std::thread::spawn(|| {
-        let r = signed::fetch(&format!("{}/index.json", shop()), 1 << 20).and_then(|b| read_shop(&b));
-        on_main(move || match r {
-            Ok(o) => {
-                OFFERS.set(o);
-                tell();
+    let mut repos = vec![String::new()];
+    crate::st(|s| {
+        if s.saved.other_repos {
+            repos.extend(s.saved.repos.iter().cloned());
+        }
+    });
+    std::thread::spawn(move || {
+        let (mut all, mut wrong) = (vec![], vec![]);
+        for r in repos {
+            match signed::fetch(&format!("{}/index.json", base(&r)), 1 << 20).and_then(|b| read_list(&r, &b)) {
+                Ok(l) => all.extend(l),
+                Err(_) if !r.is_empty() => wrong.push(format!("{r} has no plugins that Ledge can read")),
+                Err(e) => wrong.push(e),
             }
-            Err(e) => tell_with("", &e),
+        }
+        on_main(move || {
+            OFFERS.set(all);
+            tell_with("", &wrong.join(". "));
         });
     });
 }
 
+/// Turns plugins from other repositories on or off. Off stops theirs at once, but keeps them.
+pub fn allow_others(on: bool) {
+    crate::st(|s| s.saved.other_repos = on);
+    crate::save();
+    if !on {
+        crate::each_dock(|| {
+            if ui(|u| u.page.borrow().as_ref().is_some_and(|p| p.id.starts_with("u_"))) == Some(true) {
+                hide();
+            }
+        });
+        OFFERS.with_borrow_mut(|o| o.retain(|o| o.repo.is_empty()));
+    }
+    tell();
+}
+
+pub fn add_repo(s: &str) {
+    let r = match repo_from(s) {
+        None => return tell_with("", "Use the form owner/name, or a GitHub address"),
+        Some(r) if r.eq_ignore_ascii_case("Goodmancov2/Ledge-Plugins") => return tell_with("", "The official plugins are already included"),
+        Some(r) => r,
+    };
+    let added = crate::st(|s| {
+        let new = s.saved.other_repos && s.saved.repos.len() < 20 && !s.saved.repos.iter().any(|x| x.eq_ignore_ascii_case(&r));
+        if new {
+            s.saved.repos.push(r);
+        }
+        new
+    });
+    if added {
+        crate::save();
+        browse();
+    }
+}
+
+/// Takes a repository off the list, and its plugins with it.
+pub fn remove_repo(r: &str) {
+    crate::st(|s| s.saved.repos.retain(|x| x != r));
+    crate::save();
+    let gone: Vec<String> = HAVE.with_borrow(|h| h.iter().filter(|h| h.from.repo.eq_ignore_ascii_case(r)).map(|h| h.key.clone()).collect());
+    gone.iter().for_each(|k| remove(k));
+    OFFERS.with_borrow_mut(|o| o.retain(|o| o.repo != r));
+    tell();
+}
+
+/// Lets an unverified plugin use the hosts it lists, or stops it.
+pub fn set_net(key: &str, on: bool) {
+    let from = HAVE.with_borrow_mut(|h| {
+        let h = h.iter_mut().find(|h| h.key == key && !h.official())?;
+        h.from.net = on;
+        Some(h.from.clone())
+    });
+    if let Some(f) = from {
+        if let Err(e) = write(&folder().join(key).join("from.json"), json!(f).to_string().as_bytes()) {
+            eprintln!("ledge: could not save: {e}");
+        }
+        tell();
+    }
+}
+
 /// Installs or updates a plugin, after its permissions were shown and agreed to in Settings.
-pub fn get(id: &str) {
-    let Some(o) = OFFERS.with_borrow(|l| l.iter().find(|o| o.id == id).cloned()) else { return };
-    tell_with(id, "");
+pub fn get(key: &str) {
+    let Some(o) = OFFERS.with_borrow(|l| l.iter().find(|o| key_for(&o.repo, &o.id) == key).cloned()) else { return };
+    let key = key.to_string();
+    tell_with(&key, "");
     std::thread::spawn(move || {
-        let r = signed::fetch(&format!("{}/{}-{}.json", shop(), o.id, o.version), o.size).and_then(|b| check_package(&o, &b).map(|p| (p, b)));
+        let r = signed::fetch(&format!("{}/{}-{}.json", base(&o.repo), o.id, o.version), o.size).and_then(|b| check_package(&o, &b).map(|p| (p, b)));
+        let repo = o.repo;
         on_main(move || {
             let done = r.and_then(|(p, b)| {
-                let dir = folder().join(&p.id);
-                write(&dir.join("plugin.json"), &b).map_err(|e| format!("The plugin couldn't be saved: {e}"))?;
-                Ok(p)
+                let dir = folder().join(&key);
+                // An update starts without internet again if it wants other hosts than before.
+                let before = HAVE.with_borrow(|h| h.iter().find(|h| h.key == key).cloned());
+                let from = Origin { net: before.is_some_and(|h| h.from.net && h.p.hosts == p.hosts), repo };
+                let saved = write(&dir.join("from.json"), json!(from).to_string().as_bytes()).and_then(|_| write(&dir.join("plugin.json"), &b));
+                saved.map_err(|e| format!("The plugin couldn't be saved: {e}"))
             });
             match done {
-                Ok(p) => {
-                    HAVE.with_borrow_mut(|h| {
-                        h.retain(|x| x.id != p.id);
-                        h.push(p);
-                        h.sort_by(|a, b| a.name.cmp(&b.name));
-                    });
+                Ok(()) => {
+                    start();
                     tell();
                 }
                 Err(e) => tell_with("", &e),
@@ -207,9 +385,12 @@ pub fn get(id: &str) {
 
 fn check_package(o: &Offer, b: &[u8]) -> Result<Plugin, String> {
     if b.len() as u64 != o.size || signed::sha256(b) != o.sha256 {
-        return Err("The download doesn't match the signed list. Nothing was installed.".into());
+        return Err("The download doesn't match the list. Nothing was installed.".into());
     }
-    let p = Plugin::read(b)?;
+    let mut p = Plugin::read(b)?;
+    if !o.repo.is_empty() {
+        p.name = plain(&p.name, 24);
+    }
     // What was shown in Settings must be what it gets.
     if (&p.id, &p.version, &p.hosts, &p.links) != (&o.id, &o.version, &o.hosts, &o.links) {
         return Err("The plugin asks for more than the list says. Nothing was installed.".into());
@@ -219,12 +400,12 @@ fn check_package(o: &Offer, b: &[u8]) -> Result<Plugin, String> {
 
 /// Removes a plugin and everything it saved.
 pub fn remove(id: &str) {
-    if !id_ok(id) || !HAVE.with_borrow(|h| h.iter().any(|p| p.id == id)) {
+    if !key_ok(id) || !HAVE.with_borrow(|h| h.iter().any(|h| h.key == id)) {
         return;
     }
     crate::each_dock(hide);
     let _ = std::fs::remove_dir_all(folder().join(id));
-    HAVE.with_borrow_mut(|h| h.retain(|p| p.id != id));
+    HAVE.with_borrow_mut(|h| h.retain(|h| h.key != id));
     tell();
 }
 
@@ -261,7 +442,7 @@ pub fn show(m: &Value) {
         return;
     }
     hide();
-    let Some(p) = HAVE.with_borrow(|h| h.iter().find(|p| p.id == id).cloned()) else { return };
+    let Some(p) = find(id) else { return };
     let Some(web) = page(&p, place(m), m["k"].as_f64().unwrap_or(1.0)) else {
         return crate::emit_here("toast", &json!("This macOS can't keep plugins sealed, so they are off"));
     };
@@ -269,7 +450,7 @@ pub fn show(m: &Value) {
     TURN.set(turn);
     ui(|u| {
         u.clip.addSubview(&web);
-        *u.page.borrow_mut() = Some(Page { id: p.id.clone(), turn, web });
+        *u.page.borrow_mut() = Some(Page { id: p.key.clone(), turn, web });
     });
 }
 
@@ -288,7 +469,7 @@ pub fn hide() {
     p.web.removeFromSuperview();
 }
 
-fn page(p: &Plugin, at: NSRect, zoom: f64) -> Option<Retained<PlugWeb>> {
+fn page(p: &Have, at: NSRect, zoom: f64) -> Option<Retained<PlugWeb>> {
     let mtm = MainThreadMarker::new()?;
     let guard: Retained<Guard> = unsafe { msg_send![Guard::alloc(mtm), init] };
     let web: Retained<PlugWeb> = unsafe {
@@ -306,7 +487,7 @@ fn page(p: &Plugin, at: NSRect, zoom: f64) -> Option<Retained<PlugWeb>> {
         let _: () = msg_send![&*prefs, _setDNSPrefetchingEnabled: false];
         crate::full_rate(&prefs);
         cfg.userContentController().addScriptMessageHandler_name(ProtocolObject::from_ref(&*guard), ns_string!("plugin"));
-        let data = std::fs::read_to_string(folder().join(&p.id).join("data.json")).ok().filter(|d| serde_json::from_str::<Value>(d).is_ok()).unwrap_or("null".into());
+        let data = std::fs::read_to_string(folder().join(&p.key).join("data.json")).ok().filter(|d| serde_json::from_str::<Value>(d).is_ok()).unwrap_or("null".into());
         let js = include_str!("../ui/plugin.js").replacen("/*DATA*/null", &data, 1);
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(&js), WKUserScriptInjectionTime::AtDocumentStart, true);
         cfg.userContentController().addUserScript(&script);
@@ -322,7 +503,7 @@ fn page(p: &Plugin, at: NSRect, zoom: f64) -> Option<Retained<PlugWeb>> {
         let html = format!(
             "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'\"><style>{}</style>{}",
             include_str!("../ui/plugin.css"),
-            p.html
+            p.p.html
         );
         web.loadHTMLString_baseURL(&NSString::from_str(&html), None);
     }
@@ -335,12 +516,20 @@ fn asked(web: &WKWebView, m: Value) {
         at_dock(d, || ui(|u| u.page.borrow().as_ref().filter(|p| std::ptr::eq::<WKWebView>(&**p.web, web)).map(|p| (p.id.clone(), p.turn))).flatten()).map(|(id, turn)| (d, id, turn))
     });
     let Some((dock, id, turn)) = found else { return };
-    let Some(p) = HAVE.with_borrow(|h| h.iter().find(|p| p.id == id).cloned()) else { return };
+    let Some(p) = find(&id) else { return };
+    let p_ok = p.official();
+    let clicked = CLICK.get().is_some_and(|t| t.elapsed() < Duration::from_secs(1));
     let url = m["url"].as_str().unwrap_or("").to_string();
     at_dock(dock, || match m["t"].as_str().unwrap_or("") {
         "get" => {
             let n = m["n"].as_u64().unwrap_or(0);
-            if !allowed(&url, &p.hosts) {
+            if !p_ok && !p.from.net {
+                return reply(turn, n, Err("Internet is off for this plugin. It can be allowed in Settings, Plugins".into()));
+            }
+            if !p_ok && too_many() {
+                return reply(turn, n, Err("Too many requests. Wait a minute".into()));
+            }
+            if !allowed(&url, &p.p.hosts) {
                 return reply(turn, n, Err("That address isn't in the plugin's list".into()));
             }
             if WAITING.get() >= 6 {
@@ -358,15 +547,16 @@ fn asked(web: &WKWebView, m: Value) {
         }
         "save" => {
             let s = m["v"].to_string();
-            if s.len() <= MAX_DATA {
+            if s.len() <= if p_ok { MAX_DATA } else { MAX_DATA / 10 } {
                 if let Err(e) = write(&folder().join(&id).join("data.json"), s.as_bytes()) {
                     eprintln!("ledge: {id} could not save: {e}");
                 }
             }
         }
         // Only with the pointer in the dock, so a page can't open things while nobody is using it.
-        "open" if allowed(&url, &p.links) && crate::INSIDE.get() => crate::sys::run(Command::new("/usr/bin/open").arg("--").arg(&url)),
-        "focus" => {
+        "open" if p_ok && allowed(&url, &p.p.links) && crate::INSIDE.get() => crate::sys::run(Command::new("/usr/bin/open").arg("--").arg(&url)),
+        // An unverified page could otherwise take what is being typed in another app.
+        "focus" if p_ok || clicked => {
             ALLOW_KEY.set(true);
             ui(|u| {
                 u.panel.makeKeyWindow();
@@ -382,6 +572,18 @@ fn asked(web: &WKWebView, m: Value) {
         }
         _ => {}
     });
+}
+
+/// Unverified plugins share 30 requests a minute.
+fn too_many() -> bool {
+    ASKS.with_borrow_mut(|a| {
+        a.retain(|t| t.elapsed() < Duration::from_secs(60));
+        let full = a.len() >= 30;
+        if !full {
+            a.push(Instant::now());
+        }
+        full
+    })
 }
 
 fn reply(turn: u64, n: u64, r: Result<String, String>) {
@@ -408,6 +610,11 @@ define_class!(
         #[unsafe(method(acceptsFirstMouse:))]
         fn first_mouse(&self, _e: Option<&NSEvent>) -> bool {
             true
+        }
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, e: &NSEvent) {
+            CLICK.set(Some(Instant::now()));
+            let _: () = unsafe { msg_send![super(self), mouseDown: e] };
         }
         #[unsafe(method_id(initWithFrame:configuration:))]
         fn init(this: objc2::rc::Allocated<Self>, frame: NSRect, cfg: &WKWebViewConfiguration) -> Retained<Self> {
@@ -480,14 +687,26 @@ mod tests {
     #[test]
     fn packages_must_match_what_was_shown() {
         let b = package("");
-        let o = Offer { id: "x".into(), name: "X".into(), version: "1.0.0".into(), api: 1, about: String::new(), hosts: vec!["a.com".into()], links: vec![], size: b.len() as u64, sha256: signed::sha256(&b) };
+        let o = Offer { repo: String::new(), id: "x".into(), name: "X".into(), version: "1.0.0".into(), api: 1, about: String::new(), hosts: vec!["a.com".into()], links: vec![], size: b.len() as u64, sha256: signed::sha256(&b) };
         assert!(check_package(&o, &b).is_ok());
         assert!(check_package(&Offer { hosts: vec![], ..o.clone() }, &b).is_err());
         assert!(check_package(&Offer { sha256: signed::sha256(b""), ..o.clone() }, &b).is_err());
         assert!(Plugin::read(&package(",\"allow\":[\"usb\"]")).is_err(), "unknown permissions are refused");
-        assert!(read_shop(br#"{"sig":"00","body":"{\"plugins\":[]}"}"#).is_err());
+        assert!(read_list("", br#"{"sig":"00","body":"{\"plugins\":[]}"}"#).is_err());
         for bad in ["../x", "X", "", "a/b"] {
-            assert!(!id_ok(bad));
+            assert!(!id_ok(bad) && !key_ok(bad));
         }
+        assert!(!id_ok(&key_for("a/b", "weather")) && key_ok(&key_for("a/b", "weather")));
+    }
+
+    #[test]
+    fn repositories() {
+        for good in ["a/b", "https://github.com/a/b", "github.com/a/b/", "https://github.com/a/b.git"] {
+            assert_eq!(repo_from(good).as_deref(), Some("a/b"), "{good}");
+        }
+        for bad in ["a", "a/b/c", "a/..", "a/b?x", "https://evil.com/a/b", "a b/c", "/b", "a/"] {
+            assert_eq!(repo_from(bad), None, "{bad}");
+        }
+        assert_eq!(plain("Wea\u{202e}ther\n<b>", 24), "Weatherb");
     }
 }

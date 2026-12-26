@@ -20,4 +20,6 @@ d = open(zip, "rb").read()
 json.dump(dict(version=v, size=len(d), sha256=hashlib.sha256(d).hexdigest(), notes=open(notes).read().strip()), open(out, "w"), ensure_ascii=False)
 PY
 security find-generic-password -s "Ledge update key" -w | cargo run -q --example sign "ledge update" dist/update.json
-gh release create v$V dist/Ledge.dmg dist/ledge_v$V.zip dist/update.json dist/update.json.sig -R $repo --target main --title "Ledge $V" --notes-file $work/notes.md
+python3 -c 'import json; json.dump({"sig": open("dist/update.json.sig").read(), "body": open("dist/update.json").read()}, open("dist/latest.json", "w"), ensure_ascii=False)'
+# Versions before 0.6.0 read update.json and its .sig; later ones read latest.json.
+gh release create v$V dist/Ledge.dmg dist/ledge_v$V.zip dist/latest.json dist/update.json dist/update.json.sig -R $repo --target main --title "Ledge $V" --notes-file $work/notes.md

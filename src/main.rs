@@ -197,6 +197,9 @@ struct Saved {
     pins: Vec<String>,
     /// Calendar events hidden from the dock: (key, end time). The calendar itself is never changed.
     hidden: Vec<(String, i64)>,
+    /// Whether plugins may come from `repos`, which nobody checks.
+    other_repos: bool,
+    repos: Vec<String>,
     prefs: Prefs,
 }
 
@@ -1459,6 +1462,10 @@ fn on_message(m: Value) {
         "plugList" => plugins::browse(),
         "plugGet" => plugins::get(arg),
         "plugDel" => plugins::remove(arg),
+        "plugNet" => plugins::set_net(m["key"].as_str().unwrap_or(""), on),
+        "reposAllow" => plugins::allow_others(on),
+        "repoAdd" => plugins::add_repo(arg),
+        "repoDel" => plugins::remove_repo(arg),
         "updateLook" => drop(std::thread::spawn(|| update::look(true))),
         "updateInstall" => drop(std::thread::spawn(update::install)),
         "quit" => quit(),

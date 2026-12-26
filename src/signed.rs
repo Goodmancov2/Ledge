@@ -19,6 +19,18 @@ pub fn check_with(key: &str, purpose: &str, body: &[u8], sig: &[u8]) -> Result<(
     key.verify(message(purpose, body), &sig).map_err(bad)
 }
 
+/// A signed text and its signature in one file, so a cache can't pair an old one with a new one.
+pub fn open(purpose: &str, file: &[u8]) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Signed {
+        sig: String,
+        body: String,
+    }
+    let s: Signed = serde_json::from_slice(file).map_err(|_| "GitHub's answer couldn't be read. Try again later.")?;
+    check(purpose, s.body.as_bytes(), s.sig.as_bytes())?;
+    Ok(s.body)
+}
+
 pub fn message(purpose: &str, body: &[u8]) -> Vec<u8> {
     [purpose.as_bytes(), b"\n", body].concat()
 }

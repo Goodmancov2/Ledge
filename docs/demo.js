@@ -177,6 +177,11 @@ const sendTimers = () => { timers.sort((a, b) => a.fire_at - b.fire_at); ringing
 const addTimer = o => timers.push({ id: ++ids, alarm: false, label: '', paused: null, daily: false, ringing: false, pomo: null, ...o });
 const timer = (id, f) => { const t = timers.find(t => t.id === id); if (t && f(t) === false) timers = timers.filter(o => o !== t); sendTimers(); };
 
+// The demo lists plugins but can't install them.
+const plug = { looked: false, others: false, repos: [] };
+function plugs(error = '') {
+  emit('plugins', { ...plug, error, have: [], busy: '', offers: plug.looked ? [{ key: 'weather', name: 'Weather', version: '1.0.0', about: 'Now, the next hours and the week ahead', hosts: ['api.open-meteo.com', 'geocoding-api.open-meteo.com'], repo: '' }] : [] });
+}
 window.fromLedge = m => {
   const on = m.v === true, only = () => emit('toast', 'This works in the Mac app');
   switch (m.t) {
@@ -219,7 +224,11 @@ window.fromLedge = m => {
     case 'eventHide': gone.push(m.v); emit('events', events()); break;
     case 'eventsUnhide': gone = []; emit('events', events()); break;
     case 'awake': awake = on; break;
-    case 'plugList': emit('plugins', { have: [], looked: true, busy: '', error: '', offers: [{ id: 'weather', name: 'Weather', version: '1.0.0', about: 'Now, the next hours and the week ahead', hosts: ['api.open-meteo.com', 'geocoding-api.open-meteo.com'], links: [] }] }); break;
+    case 'plugList': plug.looked = true; plugs(); break;
+    case 'plugGet': plugs('Plugins work in the Mac app, not in this demo'); break;
+    case 'reposAllow': plug.others = m.v; plugs(); break;
+    case 'repoAdd': if (/^[\w-]+\/[\w.-]+$/.test(m.v)) { plug.repos = [...new Set([...plug.repos, m.v])]; plugs(); } else plugs('Use the form owner/name, or a GitHub address'); break;
+    case 'repoDel': plug.repos = plug.repos.filter(r => r !== m.v); plugs(); break;
     case 'login': only(); emit('login', false); break;
     case 'updateLook': emit('update', { state: 'looking', here: VERSION }); setTimeout(() => emit('update', { state: 'current', here: VERSION }), 700); break;
     case 'key': case 'volume': case 'mute': case 'plugHide': case 'plugShow': break;

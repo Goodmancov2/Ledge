@@ -111,10 +111,8 @@ fn app() -> Result<PathBuf, String> {
 }
 
 fn newest(from: &str, here: &str) -> Result<Option<New>, String> {
-    let body = signed::fetch(&format!("{from}/update.json"), 1 << 16)?;
-    let sig = signed::fetch(&format!("{from}/update.json.sig"), 1 << 10)?;
-    signed::check("ledge update", &body, &sig)?;
-    read(&body, here)
+    let file = signed::fetch(&format!("{from}/latest.json"), 1 << 16)?;
+    read(signed::open("ledge update", &file)?.as_bytes(), here)
 }
 
 fn read(body: &[u8], here: &str) -> Result<Option<New>, String> {

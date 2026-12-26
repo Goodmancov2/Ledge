@@ -58,6 +58,7 @@ You need an Apple silicon Mac with macOS 14 or later.
 - **Move it for good:** choose Settings > Home position and size > Adjust. Drag it to move it, or pull an edge to resize it. **Reset** puts it back.
 - **Use more screens:** turn on each one in Settings, and choose which is the main one.
 - **Add a plugin:** open Settings, choose Plugins at the top, then Get. It shows which websites the plugin can contact.
+- **Use other plugin repositories:** open Settings > Security. Nobody checks these plugins, so they start without internet access.
 - **Update:** a dot on the settings button means a new version is ready. Open Settings and choose Update and reopen.
 - **Keys while open:** number keys switch pages, / searches the clipboard, arrows and Return pick a clip, Space plays or pauses.
 

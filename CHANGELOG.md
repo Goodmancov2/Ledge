@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- Security section in Settings, where you can allow plugins from other GitHub repositories. It is off until you confirm
+- Unverified plugins get less: no internet until you allow it for each one, the keyboard only after a click, no links, and a notice above them that they can't cover
+- Update checks no longer fail in the minutes after a release
+
 ## 0.5.1
 
 - Settings has two pages with a switch at the top: Settings and Plugins

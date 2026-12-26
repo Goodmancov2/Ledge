@@ -91,6 +91,14 @@ body:not(.hole) .tab[aria-selected=true] span+span{display:block}
 .notes{padding:0 16px 12px;font-size:12px;line-height:18px;color:var(--t2);white-space:pre-line;user-select:text;-webkit-user-select:text}
 #gear{position:relative}#gear.news::after{content:'';position:absolute;right:6px;top:6px;width:6px;height:6px;border-radius:3px;background:var(--t1)}
 .btn:disabled{color:var(--t2);background:none}
+.warn{position:absolute;left:16px;right:16px;font-size:12px;line-height:16px;color:var(--t2);text-align:center}
+.set.head{width:100%;text-align:left}
+.set.head .i{width:14px;height:14px;color:var(--t2);transition:rotate var(--soft-t) var(--soft)}
+.set.head[aria-expanded=true] .i{rotate:180deg}
+.ask{padding:12px 16px;font-size:13px;line-height:18px;color:var(--t2);position:relative}
+.ask strong{color:var(--t1);font-weight:500}
+.ask .row{justify-content:flex-end;margin-top:12px}
+.set .field{flex:1}
 .said{text-align:center;color:var(--t2);font-size:13px;padding:0 24px}
 .said:empty{display:none}
 .btn.sure{background:var(--stop);color:#000}
@@ -236,7 +244,7 @@ input[type=range]:active::-webkit-slider-thumb{scale:1.18}
 #prefsList{flex:1;min-height:0;display:flex;flex-direction:column;gap:20px;margin:0 -8px;padding:8px 8px 16px}
 .group{border-radius:24px;overflow:hidden;background:#1c1c1e;flex:none}
 .set{display:flex;align-items:center;gap:12px;min-height:44px;padding:4px 16px;position:relative}
-.set+.set:before{content:"";position:absolute;top:0;left:16px;right:0;height:1px;background:var(--line)}
+.set+.set:before,.set+.pair>.set:first-child:before,.pair+.pair>.set:first-child:before{content:"";position:absolute;top:0;left:16px;right:0;height:1px;background:var(--line)}
 .set>span:first-child{flex:1}
 .set small{display:block;font-size:12px;line-height:16px;color:var(--t2)}
 .set.fold{transition:min-height var(--soft-t) var(--soft),height var(--soft-t) var(--soft),padding var(--soft-t) var(--soft),opacity .2s;height:44px}
@@ -426,7 +434,7 @@ const resized = new ResizeObserver(es => es.forEach(e => e.target.place?.(false)
 
 const press = (b, on) => b.setAttribute('aria-pressed', !!on);
 
-const S = { open: false, base: 190, hole: 0, tab: 'now', media: {}, art: '', mediaAt: 0, shelf: [], clips: [], sel: -1, rows: 0, update: { state: 'idle' }, plugins: { have: [], offers: [] }, screens: [], notch: true, side: 0, k: 1, big: false, only: 'all', timers: [], events: { access: 'ok', list: [] }, prefs: {}, login: false };
+const S = { open: false, base: 190, hole: 0, tab: 'now', media: {}, art: '', mediaAt: 0, shelf: [], clips: [], sel: -1, rows: 0, update: { state: 'idle' }, plugins: { have: [], offers: [], repos: [] }, screens: [], notch: true, side: 0, k: 1, big: false, only: 'all', timers: [], events: { access: 'ok', list: [] }, prefs: {}, login: false };
 
 let shown = []; // clipboard rows after search
 
@@ -484,20 +492,21 @@ $('tabs').addEventListener('wheel', e => { const t = $('tabs'); if (t.scrollWidt
 const reveal = b => { const t = $('tabs'); if (!b) return edges(); const l = b.offsetLeft - 32, r = b.offsetLeft + b.offsetWidth + 32 - t.clientWidth; const to = t.scrollLeft > l ? l : t.scrollLeft < r ? r : null; if (to != null) t.scrollTo({ left: to, behavior: S.open && !still.matches ? 'smooth' : 'auto' }); edges(); };
 
 // ---- plugins. Their pages are separate web views that Rust lays over the empty view here.
-const plugOf = id => S.plugins.have.find(p => 'p-' + p.id === id);
+const plugOf = id => S.plugins.have.find(p => 'p-' + p.key === id);
+const NOTICE = 24;   // the line above unverified plugins, which their own page can't cover
 function plug() {
   const p = plugOf(S.tab); if (!p || !S.open) return send('plugHide');
-  const k = S.k, top = Math.max(S.head || 0, 44) + 8;
-  send('plugShow', { v: p.id, k, x: innerWidth / 2 + (S.ox || 0) - S.w * k / 2 + 16 * k, y: S.top + top * k, w: (S.w - 32) * k, h: (S.h - top - 16) * k });
+  const k = S.k, top = Math.max(S.head || 0, 44) + 8 + (p.repo ? NOTICE : 0);
+  send('plugShow', { v: p.key, k, x: innerWidth / 2 + (S.ox || 0) - S.w * k / 2 + 16 * k, y: S.top + top * k, w: (S.w - 32) * k, h: (S.h - top - 16) * k });
 }
 function plugins(v) {
   const key = JSON.stringify(v.have), same = key === S.plugKey; S.plugins = v; S.plugKey = key;
   if (!same) {
     for (const [id] of TABS.splice(OWN)) { tabB(id).remove(); $(id).remove(); }
-    $('plugSym').textContent = v.have.map(p => `.i-p-${p.id}{--m:url(${p.icon})}`).join('');
+    $('plugSym').textContent = v.have.map(p => `.i-p-${p.key}{--m:url(${p.icon})}`).join('');
     for (const p of v.have) {
-      const t = ['p-' + p.id, p.name, 'p-' + p.id, p.height]; TABS.push(t); addTab(t);
-      const s = el('section', 'view'); s.id = t[0]; $('main').append(s);
+      const t = ['p-' + p.key, p.name, 'p-' + p.key, p.height + (p.repo ? NOTICE : 0)]; TABS.push(t); addTab(t);
+      const s = el('section', 'view'); s.id = t[0]; if (p.repo) s.append(el('p', 'warn cut', `Unverified, from ${p.repo}. Don’t type passwords here.`)); $('main').append(s);
     }
     if (S.tab.startsWith('p-') && !plugOf(S.tab)) tab('now'); else edges();
   }
@@ -795,7 +804,7 @@ $('vol').oninput = () => { paint($('vol')); clearTimeout(volT); volT = setTimeou
 // ---- settings
 const setPref = (k, v) => { S.prefs = { ...S.prefs, [k]: v }; send('prefs', { v: S.prefs }); if (k === 'scale') fit(); };
 // The list of plugins is only fetched when this page is opened.
-let pane = 'settings';
+let pane = 'settings', secOpen = false, asking = false, draft = '';
 segment($('pane'), [['settings', 'Settings'], ['plugins', 'Plugins']], () => pane, v => {
   if (v === pane) return;
   const dir = v === 'plugins' ? 1 : -1; pane = v; $('prefsList').scrollTop = 0; prefs(); $('prefsList').scrollTop = 0;
@@ -824,18 +833,34 @@ function prefs() {
   const news = U.version ? 'Ledge ' + U.version + ' is ready' : 'Ledge ' + (U.here || ''), said = U.state === 'failed' ? U.error : U.version ? 'You have ' + U.here : U.state === 'current' ? 'Up to date' : null;
   const upd = el('div', 'group', null, [set(news, ub, said), U.version && U.notes ? el('div', 'notes', U.notes.replace(/^- /gm, '• ')) : null, U.version ? null : flag('updates', 'Check for updates daily', 'Asks GitHub. Nothing installs until you say so')]);
   const G = S.plugins, uses = p => p.hosts.length ? 'Can contact ' + p.hosts.join(' and ') : 'No internet access';
-  const mine = G.have.map(p => { const rm = el('button', 'btn', 'Remove'); twice(rm, () => 'Remove with its data?', () => send('plugDel', { v: p.id })); return row(p.name, rm, uses(p)); });
-  const more = G.offers.map(p => { const old = G.have.some(h => h.id === p.id), b = btn(G.busy === p.id ? 'Getting it…' : old ? 'Update' : 'Get', () => send('plugGet', { v: p.id })); b.disabled = !!G.busy; return row(old ? p.name + ' ' + p.version : p.name, b, (p.about ? p.about + '. ' : '') + uses(p)); });
+  const mine = G.have.map(p => { const rm = el('button', 'btn', 'Remove'); twice(rm, () => 'Remove with its data?', () => send('plugDel', { v: p.key }));
+    if (!p.repo) return row(p.name, rm, uses(p));
+    return el('div', 'pair', null, [row(p.name, rm, 'Unverified, from ' + p.repo), p.hosts.length ? set('Internet', sw(p.net, v => send('plugNet', { key: p.key, v }), 'Internet for ' + p.name), 'Only ' + p.hosts.join(' and ')) : null]); });
+  const more = G.offers.map(p => { const old = G.have.some(h => h.key === p.key), b = btn(G.busy === p.key ? 'Getting it…' : old ? 'Update' : 'Get', () => send('plugGet', { v: p.key })); b.disabled = !!G.busy; return row(old ? p.name + ' ' + p.version : p.name, b, (p.repo ? 'Unverified, from ' + p.repo + '. ' : '') + (p.about ? p.about + '. ' : '') + (p.repo && p.hosts.length ? 'Asks for ' + p.hosts.join(' and ') : uses(p))); });
   if (pane === 'plugins') {
     const again = btn('Try again', () => send('plugList'));
     list.replaceChildren(...[
       mine.length ? el('div', 'group', null, mine) : null,
       more.length ? el('div', 'group', null, more) : null,
       G.error ? el('div', 'group', null, [row('That didn’t work', again, G.error)]) : null,
-      el('p', 'said', G.busy === 'list' ? 'Looking for plugins…' : G.looked && !more.length ? 'You have every plugin there is' : G.error ? '' : 'Official plugins only. They can’t see your clipboard, files or calendar.')].filter(Boolean));
+      el('p', 'said', G.busy === 'list' ? 'Looking for plugins…' : G.looked && !more.length ? 'You have every plugin there is' : G.error ? '' : G.others ? 'No plugin can see your clipboard, files or calendar.' : 'Official plugins only. They can’t see your clipboard, files or calendar.')].filter(Boolean));
     list.scrollTop = at;
     return;
   }
+  // Security: closed until asked for, and other repositories only after reading what that means.
+  const fold = el('button', 'set head', null, [el('span', '', 'Security'), icon('expand')]);
+  fold.setAttribute('aria-expanded', secOpen); fold.onclick = () => { secOpen = !secOpen; asking = false; prefs(); };
+  const say = btn('Allow', () => { asking = false; send('reposAllow', { v: true }); }); say.classList.add('sure');
+  const repo = el('input', 'field'); Object.assign(repo, { placeholder: 'owner/name', ariaLabel: 'GitHub repository', spellcheck: false, value: draft }); repo.oninput = () => draft = repo.value;
+  const add = el('form', 'set', null, [repo, btn('Add', () => {})]); add.onsubmit = e => { e.preventDefault(); if (repo.value.trim()) { const v = repo.value; draft = ''; send('repoAdd', { v }); } };
+  const sec = el('div', 'group', null, [fold, ...(secOpen ? [
+    set('Other plugin repositories', sw(G.others, v => { if (v) asking = !asking; else { asking = false; if (G.others) send('reposAllow', { v: false }); } prefs(); }, 'Other plugin repositories'), 'Plugins from outside Ledge’s own collection'),
+    asking && !G.others ? el('div', 'ask', null, [
+      el('strong', '', 'Allow plugins nobody has checked?'),
+      el('p', '', 'The repositories you add can offer plugins made by anyone. Ledge keeps them away from your clipboard, files and calendar, and off the internet until you allow it for each one. They can still show misleading things, or send on what you type into them.'),
+      el('div', 'row', null, [btn('Cancel', () => { asking = false; prefs(); }), say])]) : null,
+    ...(G.others ? [...G.repos.map(n => { const rm = el('button', 'btn', 'Remove'); twice(rm, () => 'Remove with its plugins?', () => send('repoDel', { v: n })); return row(n, rm); }), add,
+      el('p', 'ask', G.error || 'These repositories only supply plugins, listed under Plugins at the top. They can’t change where Ledge gets its own updates.')] : [])] : [])]);
   list.replaceChildren(...[
     U.version ? upd : null,
     el('div', 'group', null, [
@@ -875,7 +900,7 @@ function prefs() {
       set('Open at login', sw(S.login, v => send('login', { v }), 'Open at login')),
       row('Keyboard shortcut', el('span', 'v', '⌃⌥D')),
       row('Ledge', quit)]),
-    U.version ? null : upd].filter(Boolean));
+    sec, U.version ? null : upd].filter(Boolean));
   list.scrollTop = at;
 }
 
