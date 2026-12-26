@@ -6,6 +6,23 @@ use objc2_foundation::*;
 
 /// Scales an image to fit `max` pixels and returns it as a PNG data URI.
 fn thumb(im: &NSImage, max: f64) -> Option<String> {
+    let png = unsafe { small(im, max)?.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.to_vec())))
+}
+
+/// The colours of an image shrunk to 24 pixels.
+pub fn pixels(d: &[u8]) -> Option<Vec<[u8; 3]>> {
+    let rep = small(&*NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(d))?, 24.0)?;
+    let (row, data) = (rep.bytesPerRow() as usize, rep.bitmapData());
+    if data.is_null() {
+        return None;
+    }
+    let (w, h) = (rep.pixelsWide() as usize, rep.pixelsHigh() as usize);
+    let b = unsafe { std::slice::from_raw_parts(data, row * h) };
+    Some((0..h).flat_map(|y| (0..w).map(move |x| y * row + x * 4)).map(|i| [b[i], b[i + 1], b[i + 2]]).collect())
+}
+
+fn small(im: &NSImage, max: f64) -> Option<Retained<NSBitmapImageRep>> {
     let s = im.size();
     if s.width <= 0.0 || s.height <= 0.0 {
         return None;
@@ -21,8 +38,7 @@ fn thumb(im: &NSImage, max: f64) -> Option<String> {
         NSGraphicsContext::setCurrentContext(Some(&ctx));
         im.drawInRect(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)));
         NSGraphicsContext::restoreGraphicsState_class();
-        let png = rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())?;
-        Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.to_vec())))
+        Some(rep)
     }
 }
 

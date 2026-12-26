@@ -10,7 +10,7 @@ A black dock for the top of the Mac screen, as a notch or a floating pill.
 
 ## Features
 
-**Home** shows only what matters now: music, running timers, your next events and anything you just copied.
+**Home** shows only what matters now: music, running timers, your next events and anything you just copied. When there is nothing, it shows the time and date, and a small Weather if you have that plugin.
 
 **Shelf** holds files for you. Drag them to the top, then drag them out where you need them.
 
@@ -34,7 +34,7 @@ A black dock for the top of the Mac screen, as a notch or a floating pill.
 
 ![Adjusting the size and position](docs/adjust.png)
 
-**Plugins** add more tabs. [Weather](https://github.com/Goodmancov2/Ledge-Plugins) is the first.
+**Plugins** add more tabs. [Weather and Evnia Lights](https://github.com/Goodmancov2/Ledge-Plugins) are the first.
 
 ![Weather](docs/weather.png)
 

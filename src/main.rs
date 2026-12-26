@@ -1,6 +1,7 @@
 mod clip;
 mod corners;
 mod img;
+mod lights;
 mod media;
 mod plugins;
 mod screens;
@@ -200,6 +201,8 @@ struct Saved {
     /// Whether plugins may come from `repos`, which nobody checks.
     other_repos: bool,
     repos: Vec<String>,
+    /// Set while the monitor's lights take their colours from the artwork.
+    lights: Option<lights::Follow>,
     prefs: Prefs,
 }
 
@@ -319,6 +322,9 @@ pub fn emit(kind: &str, v: &Value) {
             }
             l.insert(kind.into(), v);
         });
+    }
+    if let ("media", Some(a)) = (kind, v["art"].as_str().filter(|a| !a.is_empty())) {
+        lights::art(a);
     }
     each_dock(|| emit_here(kind, v));
 }
@@ -1190,6 +1196,7 @@ fn tick() {
     if SCREENS.with_borrow(|s| *s != now) {
         match_screens();
     }
+    plugins::sync_lights();
     each_dock(tend);
 }
 

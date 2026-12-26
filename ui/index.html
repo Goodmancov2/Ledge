@@ -83,6 +83,10 @@ body:not(.hole) .tab[aria-selected=true] span+span{display:block}
 .view.on{display:flex}
 .view.leaving{display:flex;position:absolute;left:16px;right:16px;top:max(var(--head,30px),44px);bottom:16px;pointer-events:none}
 .empty{margin:auto;text-align:center;color:var(--t2);max-width:340px}
+.quiet{margin:auto;text-align:center;color:var(--t2);display:flex;flex-direction:column;align-items:center}
+.quiet.two{margin:auto 8px;align-items:flex-start}
+.oclock{font-size:52px;line-height:56px;font-weight:300;letter-spacing:-.01em;color:var(--t1)}
+.quiet .btn{margin-top:12px}
 .empty strong{display:block;color:var(--t1);font-weight:500}
 .btn{height:32px;padding:0 16px;border-radius:16px;background:var(--f1);font-size:13px;font-weight:500;white-space:nowrap}
 .btn:hover{background:var(--f2)}
@@ -503,7 +507,13 @@ const reveal = b => { const t = $('tabs'); if (!b) return edges(); const l = b.o
 // ---- plugins. Their pages are separate web views that Rust lays over the empty view here.
 const plugOf = id => S.plugins.have.find(p => !p.misfit && 'p-' + p.key === id);
 const NOTICE = 24;   // the line above unverified plugins, which their own page can't cover
+const GL = { w: 272, h: 84 };   // the small page an official plugin can have on an empty Home
+const glancer = () => S.plugins.have.find(p => p.glance && !p.misfit);
 function plug() {
+  if (S.tab === 'now' && S.open && S.quiet && glancer()) {
+    const k = S.k, top = Math.max(S.head || 0, 44) + 8;
+    return send('plugShow', { v: glancer().key, glance: true, k, x: innerWidth / 2 + (S.ox || 0) + (S.w / 2 - 16 - GL.w) * k, y: S.top + (top + (S.h - top - 16 - GL.h) / 2) * k, w: GL.w * k, h: GL.h * k });
+  }
   const p = plugOf(S.tab); if (!p || !S.open) return send('plugHide');
   const k = S.k, top = Math.max(S.head || 0, 44) + 8 + (p.repo ? NOTICE : 0);
   send('plugShow', { v: p.key, k, x: innerWidth / 2 + (S.ox || 0) - S.w * k / 2 + 16 * k, y: S.top + top * k, w: (S.w - 32) * k, h: (S.h - top - 16) * k });
@@ -520,10 +530,11 @@ function plugins(v) {
     }
     if (S.tab.startsWith('p-') && !plugOf(S.tab)) tab('now'); else edges();
   }
+  if (!same) { sugKey = ''; if (S.tab === 'now') now(); }
   prefs();
 }
 // The parts of each view, in the order they arrive.
-const PARTS = { now: '#artB,#hasTrack h1,#hasTrack p,#seekRow,#ctl .ib,.sg,.empty', shelf: '.file,.empty,.foot>*', clips: '.bar>*,.clip,.empty,#peek', time: '.tm,.empty,.make>*', sys: '.tile,.stat>*', prefs: '#pane,.group,.said' };
+const PARTS = { now: '#artB,#hasTrack h1,#hasTrack p,#seekRow,#ctl .ib,.sg,.quiet>*', shelf: '.file,.empty,.foot>*', clips: '.bar>*,.clip,.empty,#peek', time: '.tm,.empty,.make>*', sys: '.tile,.stat>*', prefs: '#pane,.group,.said' };
 function arrive(id, x, y, skip) {
   [...$(id).querySelectorAll(PARTS[id] || 'none')].filter(e => e.offsetWidth && e !== skip).slice(0, 14)
     .forEach((e, i) => play(e, [{ opacity: 0, transform: `translate(${x}px,${y}px) scale(.96)` }, { opacity: 1, transform: 'none' }], SOFT.ms, i * 16));
@@ -560,14 +571,14 @@ function tab(id) {
 function fit() {
   let w = 620, h;
   if (S.tab === 'clips') { if (S.big) { w = 860; h = 600; } else h = 132 + Math.max(2, Math.min(6, shown.length)) * 36; }
-  else if (S.tab === 'now') h = hasMusic() ? 204 : 72 + Math.max(1, S.rows) * 52;
+  else if (S.tab === 'now') h = hasMusic() ? 204 : S.rows ? 72 + S.rows * 52 : S.events.access === 'ask' ? 204 : 164;
   else if (S.tab === 'prefs') h = 404;
   else h = TABS.find(t => t[0] === S.tab)[3];
   h += Math.max(0, (S.head || 0) - 44);
   S.k = S.prefs.scale || 1;
   const key = [w, h, S.k].join();
   if (key === S.size) return;
-  S.size = key; S.w = w; S.h = h; if (S.open && plugOf(S.tab)) plug();
+  S.size = key; S.w = w; S.h = h; if (S.open && (plugOf(S.tab) || S.quiet)) plug();
   const st = document.body.style;
   st.setProperty('--ow', w + 'px'); st.setProperty('--oh', h + 'px'); st.setProperty('--k', S.k);
   send('openSize', { w: w * S.k, h: h * S.k });
@@ -670,7 +681,7 @@ function now() {
 const until = ms => { const m = Math.ceil((ms - Date.now()) / 60000); return m < 60 ? 'In ' + m + ' min' : hm(ms); };
 const POMO = s => s === 7 ? 'Long break' : s % 2 ? 'Break' : 'Focus ' + (s / 2 + 1) + ' of 4';
 const nameOf = t => t.pomo != null ? POMO(t.pomo) : t.label || (t.alarm ? 'Alarm' : 'Timer');
-// Only what matters now, most pressing first. Nothing is shown just to fill space.
+// Only what matters now, most pressing first. When nothing does, the time and date.
 let sugKey = '';
 function suggest(music) {
   const rows = [], t0 = Date.now(), H = 3600000;
@@ -683,7 +694,7 @@ function suggest(music) {
   const c = S.clips.filter(c => c.app || !c.pinned).sort((a, b) => b.ts - a.ts)[0];
   if (c && t0 - c.ts < 300000) rows.push({ id: 'c' + c.id, ic: 'clipboard', img: c.thumb, b: c.kind === 'image' ? 'Image' : c.text.trim().slice(0, 80), s: 'Copied' + (c.app ? ' from ' + c.app : ''), go: () => tab('clips') });
   const list = rows.slice(0, music ? 3 : 4), n = list.length;
-  const key = JSON.stringify([music, S.events.access, list.map(r => [r.id, !!r.img])]);
+  const key = JSON.stringify([music, S.events.access, glancer()?.key, list.map(r => [r.id, !!r.img])]);
   if (key !== sugKey) {
     const had = sugKey; sugKey = key; S.rows = n;
     $('sug').hidden = music && !n;
@@ -696,11 +707,16 @@ function suggest(music) {
       return d;
     }));
     if (!n && !music) {
-      const e = el('div', 'empty', 'Nothing needs you right now');
-      if (S.events.access === 'ask') { e.textContent = ''; const b = el('button', 'btn', 'Show calendar events here'); b.onclick = () => send('calendar'); e.append(b); }
+      const g = glancer(), e = el('div', 'quiet' + (g ? ' two' : ''), null, [el('div', 'oclock num'), el('div', 'date')]);
+      if (S.events.access === 'ask') { const b = el('button', 'btn', 'Show calendar events here'); b.onclick = () => send('calendar'); e.append(b); }
       $('sug').append(e);
     }
-    if (S.tab === 'now') fit();
+    const was = S.quiet; S.quiet = !n && !music;
+    if (S.tab === 'now') { fit(); if (S.open && was !== S.quiet) plug(); }
+  }
+  if (S.quiet) {
+    const d = new Date(), [c, a] = $('sug').querySelectorAll('.quiet>div'), day = d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+    if (c.textContent !== hm(+d)) c.textContent = hm(+d); if (a.textContent !== day) a.textContent = day;
   }
   list.forEach((r, i) => { const t = $('sug').querySelectorAll('.sg')[i].querySelector('.tx'); if (t.firstChild.textContent !== r.b) t.firstChild.textContent = r.b; if (t.lastChild.textContent !== r.s) t.lastChild.textContent = r.s; });
 }
@@ -867,7 +883,7 @@ function prefs() {
   const go = () => { const b = btn(ub.textContent, ub.onclick); b.className = ub.className; b.disabled = ub.disabled; return b; };
   const ready = U.version ? el('div', 'group', null, [set(news, go(), said), U.notes ? el('div', 'notes', U.notes.replace(/^- /gm, '• ')) : null]) : null;
   const upd = el('div', 'group', null, [set(news, ub, said), flag('updates', 'Check for updates daily', 'Asks GitHub. Nothing installs until you say so')]);
-  const G = S.plugins, uses = p => p.hosts.length ? 'Can contact ' + p.hosts.join(' and ') : 'No internet access', works = p => p.misfit ? p.misfit + '. ' : '', range = p => p.min && p.max && !p.misfit ? `. For Ledge ${p.min} to ${p.max}` : '';
+  const G = S.plugins, uses = p => p.lights ? 'Sets the lights on your monitor. No internet access' : p.hosts.length ? 'Can contact ' + p.hosts.join(' and ') : 'No internet access', works = p => p.misfit ? p.misfit + '. ' : '', range = p => p.min && p.max && !p.misfit ? `. For Ledge ${p.min} to ${p.max}` : '';
   const mine = G.have.map(p => { const rm = el('button', 'btn', 'Remove'); twice(rm, () => 'Remove with its data?', () => send('plugDel', { v: p.key }));
     if (!p.repo) return row(p.name, rm, works(p) + uses(p) + range(p));
     return el('div', 'pair', null, [row(p.name, rm, works(p) + 'Unverified, from ' + p.repo + range(p)), p.hosts.length ? set('Internet', sw(p.net, v => send('plugNet', { key: p.key, v }), 'Internet for ' + p.name), 'Only ' + p.hosts.join(' and ')) : null]); });
@@ -992,7 +1008,7 @@ const ON = {
     if (homeB.hidden === v.away) { homeB.hidden = !v.away; if (v.away) play(homeB, [{ opacity: 0, transform: 'scale(.4)' }, { opacity: 1, transform: 'none' }]); }
     if (!was && v.open) { if (S.tab === 'clips') clips(); if (S.tab === 'now') now(); fit(); }
     c.toggle('open', v.open);
-    if (v.open && plugOf(S.tab)) plug();
+    if (v.open && (plugOf(S.tab) || S.quiet)) plug();
     if (!was && v.open) { $('tabs').place(false); arrive(S.tab, 0, -14, small ? $('artB') : null); }
     if (small && S.tab === 'now') fly(a, small);
     if (large) fly(document.querySelector('#mini img'), large);

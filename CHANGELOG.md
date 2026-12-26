@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+
+- When nothing else is going on, Home shows the time and date, and a small Weather if you have that plugin. Click it for the whole forecast
+- Plugins can set the lights on a Philips Evnia 32M2N8900, for the new Evnia Lights plugin. They can follow the artwork of each song, with a fade between them, and stay in step with the separate Evnia Lights app. Only official plugins may, and Settings says so before you get one
+
 ## 0.6.3
 
 - The time bar can be dragged: it grows under the pointer, shows the time you are at, and moves playback when you let go

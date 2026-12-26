@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const API: u32 = 1;
 const SHOP: &str = "https://raw.githubusercontent.com/Goodmancov2/Ledge-Plugins/main/dist";
@@ -40,6 +40,12 @@ pub struct Plugin {
     hosts: Vec<String>,
     /// Sites it may open in the browser.
     links: Vec<String>,
+    /// May set the colours of a supported monitor's lights. Official plugins only.
+    #[serde(default)]
+    lights: bool,
+    /// Has a small version of its page for an empty Home. Official plugins only.
+    #[serde(default)]
+    glance: bool,
     icon: String,
     html: String,
 }
@@ -70,6 +76,10 @@ impl Have {
         self.from.repo.is_empty()
     }
 
+    fn may_light(&self) -> bool {
+        self.official() && self.p.lights
+    }
+
     fn misfit(&self) -> Option<String> {
         let f = &self.from;
         if f.min_ledge.is_empty() && f.max_ledge.is_empty() { None } else { misfit(&f.min_ledge, &f.max_ledge, &crate::update::here()) }
@@ -89,6 +99,8 @@ struct Offer {
     about: String,
     hosts: Vec<String>,
     links: Vec<String>,
+    #[serde(default)]
+    lights: bool,
     size: u64,
     sha256: String,
     /// Kept in the list and not in the package, so a range can grow without a new package.
@@ -123,6 +135,8 @@ impl Offer {
 /// The page on show in one dock. It is thrown away when the tab or the dock closes.
 pub struct Page {
     id: String,
+    /// The small version on Home.
+    glance: bool,
     turn: u64,
     web: Retained<PlugWeb>,
 }
@@ -134,6 +148,8 @@ thread_local! {
     static WAITING: Cell<u32> = const { Cell::new(0) };
     /// When unverified plugins last asked for something from the internet.
     static ASKS: RefCell<Vec<Instant>> = const { RefCell::new(vec![]) };
+    /// When the lights plugin's settings were last changed, as far as Ledge knows.
+    static SEEN: Cell<Option<SystemTime>> = const { Cell::new(None) };
     /// The last real click in a plugin page.
     static CLICK: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -237,6 +253,53 @@ fn find(key: &str) -> Option<Have> {
     HAVE.with_borrow(|h| h.iter().find(|h| h.key == key).cloned()).filter(|h| usable(h) && h.misfit().is_none())
 }
 
+pub fn has_lights() -> bool {
+    HAVE.with_borrow(|h| h.iter().any(|h| h.may_light() && h.misfit().is_none()))
+}
+
+/// Whether a plugin that sets the lights is open in some dock.
+pub fn lights_on_show() -> bool {
+    on_show(|p| find(&p.id).is_some_and(|h| h.may_light()))
+}
+
+fn on_show(f: impl Fn(&Page) -> bool) -> bool {
+    crate::docks().into_iter().any(|d| at_dock(d, || ui(|u| u.page.borrow().as_ref().is_some_and(&f))) == Some(true))
+}
+
+/// The artwork's colours changed. Pages get the colours, never the picture or the song.
+pub fn tell_album(colours: &Value) {
+    let js = NSString::from_str(&format!("__album({colours})"));
+    on_show(|p| {
+        if find(&p.id).is_some_and(|h| h.may_light()) {
+            unsafe { p.web.evaluateJavaScript_completionHandler(&js, None) };
+        }
+        false
+    });
+}
+
+fn changed(key: &str) -> Option<SystemTime> {
+    std::fs::metadata(folder().join(key).join("data.json")).and_then(|m| m.modified()).ok()
+}
+
+/// The Evnia Lights app shares its settings with the plugin through the plugin's own data file.
+/// It has already set the lights, so Ledge only has to know, and show it.
+pub fn sync_lights() {
+    let Some(h) = HAVE.with_borrow(|h| h.iter().find(|h| h.may_light() && h.misfit().is_none()).cloned()) else { return };
+    let at = changed(&h.key);
+    if at.is_none() || SEEN.replace(at) == at {
+        return;
+    }
+    let Some(v) = std::fs::read(folder().join(&h.key).join("data.json")).ok().filter(|b| b.len() <= MAX_DATA).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).filter(Value::is_object) else { return };
+    crate::lights::synced(&v);
+    let js = NSString::from_str(&format!("__data({v})"));
+    on_show(|p| {
+        if p.id == h.key {
+            unsafe { p.web.evaluateJavaScript_completionHandler(&js, None) };
+        }
+        false
+    });
+}
+
 /// Tells the docks which plugins there are.
 pub fn tell() {
     tell_with("", "");
@@ -247,13 +310,13 @@ fn tell_with(busy: &str, error: &str) {
     let all: Vec<Have> = HAVE.with_borrow(|h| h.clone()).into_iter().filter(usable).collect();
     let have: Vec<Value> = all
         .iter()
-        .map(|h| json!({"key": h.key, "name": h.p.name, "version": h.p.version, "height": h.p.height, "hosts": h.p.hosts, "repo": h.from.repo, "net": h.official() || h.from.net, "min": h.from.min_ledge, "max": h.from.max_ledge, "misfit": h.misfit(), "icon": format!("data:image/svg+xml;base64,{}", STANDARD.encode(&h.p.icon))}))
+        .map(|h| json!({"key": h.key, "name": h.p.name, "version": h.p.version, "height": h.p.height, "hosts": h.p.hosts, "lights": h.p.lights, "glance": h.official() && h.p.glance, "repo": h.from.repo, "net": h.official() || h.from.net, "min": h.from.min_ledge, "max": h.from.max_ledge, "misfit": h.misfit(), "icon": format!("data:image/svg+xml;base64,{}", STANDARD.encode(&h.p.icon))}))
         .collect();
     let offers: Vec<Value> = OFFERS.with_borrow(|o| {
         o.iter()
             .map(|o| (key_for(&o.repo, &o.id), o))
             .filter(|(k, o)| all.iter().find(|h| h.key == *k).is_none_or(|h| signed::version(&o.version) > signed::version(&h.p.version)))
-            .map(|(k, o)| json!({"key": k, "name": o.name, "version": o.version, "about": o.about, "hosts": o.hosts, "repo": o.repo, "min": o.min_ledge, "max": o.max_ledge, "misfit": o.misfit()}))
+            .map(|(k, o)| json!({"key": k, "name": o.name, "version": o.version, "about": o.about, "hosts": o.hosts, "lights": o.lights, "repo": o.repo, "min": o.min_ledge, "max": o.max_ledge, "misfit": o.misfit()}))
             .collect()
     });
     let looked = OFFERS.with_borrow(|o| !o.is_empty());
@@ -295,7 +358,7 @@ fn read_list(repo: &str, b: &[u8]) -> Result<Vec<Offer>, String> {
     let bad = |_| "The list of plugins couldn't be read".to_string();
     let body = if repo.is_empty() { signed::open("ledge plugins", b)? } else { serde_json::from_slice::<Loose>(b).map_err(bad)?.body };
     let l: List = serde_json::from_str(&body).map_err(bad)?;
-    let ok = |o: &Offer| o.api == API && id_ok(&o.id) && signed::version(&o.version).is_some() && o.size <= MAX_PACKAGE && o.hosts.iter().all(|h| host_ok(h));
+    let ok = |o: &Offer| o.api == API && id_ok(&o.id) && signed::version(&o.version).is_some() && o.size <= MAX_PACKAGE && (repo.is_empty() || !o.lights) && o.hosts.iter().all(|h| host_ok(h));
     let mut l: Vec<Offer> = l.plugins.into_iter().filter(ok).take(50).collect();
     for o in &mut l {
         o.repo = repo.into();
@@ -450,7 +513,7 @@ fn check_package(o: &Offer, b: &[u8]) -> Result<Plugin, String> {
         p.name = plain(&p.name, 24);
     }
     // What was shown in Settings must be what it gets.
-    if (&p.id, &p.version, &p.hosts, &p.links) != (&o.id, &o.version, &o.hosts, &o.links) {
+    if (&p.id, &p.version, &p.hosts, &p.links, p.lights) != (&o.id, &o.version, &o.hosts, &o.links, o.lights) || p.lights && !o.repo.is_empty() {
         return Err("The plugin asks for more than the list says. Nothing was installed.".into());
     }
     Ok(p)
@@ -462,6 +525,9 @@ pub fn remove(id: &str) {
         return;
     }
     crate::each_dock(hide);
+    if HAVE.with_borrow(|h| h.iter().any(|h| h.key == id && h.may_light())) {
+        crate::lights::release();
+    }
     let _ = std::fs::remove_dir_all(folder().join(id));
     HAVE.with_borrow_mut(|h| h.retain(|h| h.key != id));
     tell();
@@ -484,13 +550,13 @@ fn place(m: &Value) -> NSRect {
 
 /// Shows a plugin in this dock, or moves it when it is already there.
 pub fn show(m: &Value) {
-    let id = m["v"].as_str().unwrap_or("");
+    let (id, glance) = (m["v"].as_str().unwrap_or(""), m["glance"] == true);
     if !OPEN.get() {
         return;
     }
     let same = ui(|u| {
         let p = u.page.borrow();
-        let same = p.as_ref().filter(|p| p.id == id);
+        let same = p.as_ref().filter(|p| p.id == id && p.glance == glance);
         if let Some(p) = same {
             p.web.setFrame(place(m));
         }
@@ -500,15 +566,15 @@ pub fn show(m: &Value) {
         return;
     }
     hide();
-    let Some(p) = find(id) else { return };
-    let Some(web) = page(&p, place(m), m["k"].as_f64().unwrap_or(1.0)) else {
+    let Some(p) = find(id).filter(|p| !glance || p.official() && p.p.glance) else { return };
+    let Some(web) = page(&p, glance, place(m), m["k"].as_f64().unwrap_or(1.0)) else {
         return crate::emit_here("toast", &json!("This macOS can't keep plugins sealed, so they are off"));
     };
     let turn = TURN.get() + 1;
     TURN.set(turn);
     ui(|u| {
         u.clip.addSubview(&web);
-        *u.page.borrow_mut() = Some(Page { id: p.key.clone(), turn, web });
+        *u.page.borrow_mut() = Some(Page { id: p.key.clone(), glance, turn, web });
     });
 }
 
@@ -527,7 +593,7 @@ pub fn hide() {
     p.web.removeFromSuperview();
 }
 
-fn page(p: &Have, at: NSRect, zoom: f64) -> Option<Retained<PlugWeb>> {
+fn page(p: &Have, glance: bool, at: NSRect, zoom: f64) -> Option<Retained<PlugWeb>> {
     let mtm = MainThreadMarker::new()?;
     let guard: Retained<Guard> = unsafe { msg_send![Guard::alloc(mtm), init] };
     let web: Retained<PlugWeb> = unsafe {
@@ -546,7 +612,7 @@ fn page(p: &Have, at: NSRect, zoom: f64) -> Option<Retained<PlugWeb>> {
         crate::full_rate(&prefs);
         cfg.userContentController().addScriptMessageHandler_name(ProtocolObject::from_ref(&*guard), ns_string!("plugin"));
         let data = std::fs::read_to_string(folder().join(&p.key).join("data.json")).ok().filter(|d| serde_json::from_str::<Value>(d).is_ok()).unwrap_or("null".into());
-        let js = include_str!("../ui/plugin.js").replacen("/*DATA*/null", &data, 1);
+        let js = include_str!("../ui/plugin.js").replacen("/*GLANCE*/false", &glance.to_string(), 1).replacen("/*DATA*/null", &data, 1);
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(&js), WKUserScriptInjectionTime::AtDocumentStart, true);
         cfg.userContentController().addUserScript(&script);
         msg_send![PlugWeb::alloc(mtm), initWithFrame: at, configuration: &*cfg]
@@ -571,9 +637,9 @@ fn page(p: &Have, at: NSRect, zoom: f64) -> Option<Retained<PlugWeb>> {
 /// Answers a plugin's request. Which plugin it is comes from the web view, never from the message.
 fn asked(web: &WKWebView, m: Value) {
     let found = crate::docks().into_iter().find_map(|d| {
-        at_dock(d, || ui(|u| u.page.borrow().as_ref().filter(|p| std::ptr::eq::<WKWebView>(&**p.web, web)).map(|p| (p.id.clone(), p.turn))).flatten()).map(|(id, turn)| (d, id, turn))
+        at_dock(d, || ui(|u| u.page.borrow().as_ref().filter(|p| std::ptr::eq::<WKWebView>(&**p.web, web)).map(|p| (p.id.clone(), p.turn, p.glance))).flatten()).map(|(id, turn, glance)| (d, id, turn, glance))
     });
-    let Some((dock, id, turn)) = found else { return };
+    let Some((dock, id, turn, glance)) = found else { return };
     let Some(p) = find(&id) else { return };
     let p_ok = p.official();
     let clicked = CLICK.get().is_some_and(|t| t.elapsed() < Duration::from_secs(1));
@@ -609,12 +675,22 @@ fn asked(web: &WKWebView, m: Value) {
                 if let Err(e) = write(&folder().join(&id).join("data.json"), s.as_bytes()) {
                     eprintln!("ledge: {id} could not save: {e}");
                 }
+                if p.may_light() {
+                    SEEN.set(changed(&id));
+                }
             }
+        }
+        "lights" => {
+            let (n, here) = (m["n"].as_u64().unwrap_or(0), HERE.get());
+            if !p.may_light() {
+                return reply(turn, n, Err("This plugin may not set lights".into()));
+            }
+            crate::lights::asked(&m, move |r| at_dock(here, || reply(turn, n, r)));
         }
         // Only with the pointer in the dock, so a page can't open things while nobody is using it.
         "open" if p_ok && allowed(&url, &p.p.links) && crate::INSIDE.get() => crate::sys::run(Command::new("/usr/bin/open").arg("--").arg(&url)),
         // An unverified page could otherwise take what is being typed in another app.
-        "focus" if p_ok || clicked => {
+        "focus" if !glance && (p_ok || clicked) => {
             ALLOW_KEY.set(true);
             ui(|u| {
                 u.panel.makeKeyWindow();
@@ -623,6 +699,8 @@ fn asked(web: &WKWebView, m: Value) {
                 }
             });
         }
+        // From the small version to the whole page.
+        "more" if glance && crate::INSIDE.get() => crate::emit_here("tab", &json!(format!("p-{id}"))),
         "close" => {
             crate::PINNED.set(false);
             crate::emit_here("pin", &json!(false));
@@ -745,10 +823,15 @@ mod tests {
     #[test]
     fn packages_must_match_what_was_shown() {
         let b = package("");
-        let o = Offer { repo: String::new(), id: "x".into(), name: "X".into(), version: "1.0.0".into(), api: 1, about: String::new(), hosts: vec!["a.com".into()], links: vec![], size: b.len() as u64, sha256: signed::sha256(&b), min_ledge: "0.5.0".into(), max_ledge: "0.9".into() };
+        let o = Offer { repo: String::new(), id: "x".into(), name: "X".into(), version: "1.0.0".into(), api: 1, about: String::new(), hosts: vec!["a.com".into()], links: vec![], lights: false, size: b.len() as u64, sha256: signed::sha256(&b), min_ledge: "0.5.0".into(), max_ledge: "0.9".into() };
         assert!(check_package(&o, &b).is_ok());
         assert!(check_package(&Offer { hosts: vec![], ..o.clone() }, &b).is_err());
         assert!(check_package(&Offer { sha256: signed::sha256(b""), ..o.clone() }, &b).is_err());
+        let lit = package(",\"lights\":true");
+        let l = Offer { lights: true, size: lit.len() as u64, sha256: signed::sha256(&lit), ..o.clone() };
+        assert!(check_package(&l, &lit).is_ok());
+        assert!(check_package(&Offer { lights: false, ..l.clone() }, &lit).is_err());
+        assert!(check_package(&Offer { repo: "a/b".into(), ..l.clone() }, &lit).is_err(), "lights are for official plugins");
         assert!(Plugin::read(&package(",\"allow\":[\"usb\"]")).is_err(), "unknown permissions are refused");
         assert!(read_list("", br#"{"sig":"00","body":"{\"plugins\":[]}"}"#).is_err());
         for bad in ["../x", "X", "", "a/b"] {
