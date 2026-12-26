@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Plugins: extra tabs you add in Settings. Official, signed ones only, starting with Weather
+- Each plugin is sealed off. It can only contact the websites shown before you install it, and never sees your clipboard, files or calendar
+- Nothing of a plugin runs while the dock is closed
+- The tabs scroll sideways when there are more than fit
+
 ## 0.4.0
 
 - Updates from GitHub: Ledge looks once a day and installs only when you say so. It refuses anything that isn't signed by its maker

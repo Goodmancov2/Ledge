@@ -67,13 +67,15 @@ body.open #main{opacity:1;pointer-events:auto;visibility:visible;filter:none;tra
 @keyframes pop{from{scale:.4;opacity:0}}
 
 header{display:flex;align-items:center;justify-content:space-between;height:max(var(--head,30px),44px);flex:none;margin:0 -4px}
-header>div{display:flex;gap:4px}
+header>div{display:flex;gap:4px;flex:none}
 header{cursor:grab}
 header button{cursor:default}
 .ib{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:var(--t3);flex:none}
 .ib:hover{color:var(--t1);background:var(--f1)}
 .ib[aria-pressed=true],.ib[aria-selected=true]{color:var(--t1)}
 .tabs{position:relative}
+header>.tabs{flex:0 1 auto;min-width:0;overflow:auto hidden;scrollbar-width:none;margin-right:12px;-webkit-mask:linear-gradient(90deg,transparent,#000 var(--l,0px),#000 calc(100% - var(--r,0px)),transparent)}
+.tabs::-webkit-scrollbar{display:none}
 .tab:hover{background:none}
 .tab{position:relative;z-index:1;width:auto;min-width:32px;padding:0 8px;border-radius:16px;display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500}
 .tab span+span{display:none}
@@ -272,6 +274,7 @@ input[type=range]:active::-webkit-slider-thumb{scale:1.18}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 <style id="sym"></style>
+<style id="plugSym"></style>
 </head>
 <body>
 <div id="mini"></div>
@@ -425,7 +428,7 @@ const resized = new ResizeObserver(es => es.forEach(e => e.target.place?.(false)
 
 const press = (b, on) => b.setAttribute('aria-pressed', !!on);
 
-const S = { open: false, base: 190, hole: 0, tab: 'now', media: {}, art: '', mediaAt: 0, shelf: [], clips: [], sel: -1, rows: 0, update: { state: 'idle' }, screens: [], notch: true, side: 0, k: 1, big: false, only: 'all', timers: [], events: { access: 'ok', list: [] }, prefs: {}, login: false };
+const S = { open: false, base: 190, hole: 0, tab: 'now', media: {}, art: '', mediaAt: 0, shelf: [], clips: [], sel: -1, rows: 0, update: { state: 'idle' }, plugins: { have: [], offers: [] }, screens: [], notch: true, side: 0, k: 1, big: false, only: 'all', timers: [], events: { access: 'ok', list: [] }, prefs: {}, login: false };
 
 let shown = []; // clipboard rows after search
 
@@ -456,11 +459,13 @@ function twice(b, ask, fn) {
 
 // ---- tabs. Each view has its own size and the shape grows to fit it.
 const TABS = [['now', 'Home', 'home', 204], ['shelf', 'Shelf', 'tray', 224], ['clips', 'Clipboard', 'clipboard', 0], ['time', 'Timers', 'timer', 244], ['sys', 'Controls', 'controls', 208]];
-for (const [id, name, ic] of TABS) {
+const OWN = TABS.length;
+function addTab([id, name, ic]) {
   const b = el('button', 'ib tab', null, [icon(ic), el('span', '', name)]);
   b.setAttribute('role', 'tab'); b.setAttribute('aria-label', name); b.title = name; b.id = 'tab-' + id; b.onclick = () => tab(id);
   $('tabs').append(b);
 }
+TABS.forEach(addTab);
 const pinB = ib('pin', 'Keep open', () => { const on = pinB.getAttribute('aria-pressed') !== 'true'; setPin(on); send('pin', { v: on }); });
 const gearB = ib('gear', 'Settings', () => tab(S.tab === 'prefs' ? 'now' : 'prefs'));
 const homeB = ib('dockup', 'Send home', () => send('home')); homeB.hidden = true;
@@ -469,36 +474,63 @@ $('tools').append(homeB, minB, pinB, gearB);
 function setPin(on) { press(pinB, on); pinB.firstChild.className = 'i i-' + (on ? 'pinned' : 'pin'); }
 setPin(false);
 function closeDock() { setPin(false); send('close'); }
-const ORDER = [...TABS.map(t => t[0]), 'prefs'];
+const ORDER = () => [...TABS.map(t => t[0]), 'prefs'];
 const tabBlob = el('div', 'blob'); $('tabs').prepend(tabBlob);
 const tabB = id => $('tab-' + id);
 $('tabs').place = move => { const b = TABS.some(t => t[0] === S.tab) && tabB(S.tab); tabBlob.style.opacity = b ? 1 : 0; tabBlob.style.transition = 'opacity .2s'; if (b) flow(tabBlob, box(b), move); };
 resized.observe($('tabs'));
+// The row scrolls sideways when there are more tabs than room, and fades where it goes on.
+const edges = () => { const t = $('tabs'), max = t.scrollWidth - t.clientWidth; t.style.setProperty('--l', t.scrollLeft > 1 ? '24px' : '0px'); t.style.setProperty('--r', t.scrollLeft < max - 1 ? '24px' : '0px'); };
+$('tabs').addEventListener('scroll', edges, { passive: true }); new ResizeObserver(edges).observe($('tabs'));
+$('tabs').addEventListener('wheel', e => { const t = $('tabs'); if (t.scrollWidth > t.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); t.scrollLeft += e.deltaY; } }, { passive: false });
+const reveal = b => { const t = $('tabs'); if (!b) return edges(); const l = b.offsetLeft - 32, r = b.offsetLeft + b.offsetWidth + 32 - t.clientWidth; const to = t.scrollLeft > l ? l : t.scrollLeft < r ? r : null; if (to != null) t.scrollTo({ left: to, behavior: S.open && !still.matches ? 'smooth' : 'auto' }); edges(); };
+
+// ---- plugins. Their pages are separate web views that Rust lays over the empty view here.
+const plugOf = id => S.plugins.have.find(p => 'p-' + p.id === id);
+function plug() {
+  const p = plugOf(S.tab); if (!p || !S.open) return send('plugHide');
+  const k = S.k, top = Math.max(S.head || 0, 44) + 8;
+  send('plugShow', { v: p.id, k, x: innerWidth / 2 + (S.ox || 0) - S.w * k / 2 + 16 * k, y: S.top + top * k, w: (S.w - 32) * k, h: (S.h - top - 16) * k });
+}
+function plugins(v) {
+  const key = JSON.stringify(v.have), same = key === S.plugKey; S.plugins = v; S.plugKey = key;
+  if (!same) {
+    for (const [id] of TABS.splice(OWN)) { tabB(id).remove(); $(id).remove(); }
+    $('plugSym').textContent = v.have.map(p => `.i-p-${p.id}{--m:url(${p.icon})}`).join('');
+    for (const p of v.have) {
+      const t = ['p-' + p.id, p.name, 'p-' + p.id, p.height]; TABS.push(t); addTab(t);
+      const s = el('section', 'view'); s.id = t[0]; $('main').append(s);
+    }
+    if (S.tab.startsWith('p-') && !plugOf(S.tab)) tab('now'); else edges();
+  }
+  prefs();
+}
 // The parts of each view, in the order they arrive.
 const PARTS = { now: '#artB,#hasTrack h1,#hasTrack p,#seekRow,#ctl .ib,.sg,.empty', shelf: '.file,.empty,.foot>*', clips: '.bar>*,.clip,.empty,#peek', time: '.tm,.empty,.make>*', sys: '.tile,.stat>*', prefs: '.group' };
 function arrive(id, x, y, skip) {
-  [...$(id).querySelectorAll(PARTS[id])].filter(e => e.offsetWidth && e !== skip).slice(0, 14)
+  [...$(id).querySelectorAll(PARTS[id] || 'none')].filter(e => e.offsetWidth && e !== skip).slice(0, 14)
     .forEach((e, i) => play(e, [{ opacity: 0, transform: `translate(${x}px,${y}px) scale(.96)` }, { opacity: 1, transform: 'none' }], SOFT.ms, i * 16));
 }
 let leaveT;
 function tab(id) {
+  if (!ORDER().includes(id)) return;
   const from = S.tab, move = S.open && from !== id; S.tab = id;
   const was = TABS.map(([t]) => tabB(t).offsetLeft);
   for (const [t] of TABS) tabB(t).setAttribute('aria-selected', t === id);
   press(gearB, id === 'prefs');
   document.querySelectorAll('.leaving').forEach(e => e.classList.remove('leaving')); clearTimeout(leaveT);
-  for (const t of ORDER) $(t).classList.toggle('on', t === id);
+  for (const t of ORDER()) $(t).classList.toggle('on', t === id);
   if (move) {
     // Labels open and close, so the icons slide to their new places with the highlight.
     TABS.forEach(([t], i) => { const d = was[i] - tabB(t).offsetLeft; if (d) play(tabB(t), [{ transform: `translateX(${d}px)` }, { transform: 'none' }], 420); });
     play(tabB(id)?.lastChild, [{ opacity: 0, transform: 'translateX(-6px)' }, { opacity: 1, transform: 'none' }], 420, 40);
   }
-  $('tabs').place(move);
+  $('tabs').place(move); reveal(id !== 'prefs' && tabB(id));
   render();
   if (id === 'clips') clips();
-  fit();
+  fit(); plug();
   if (move) {
-    const dir = ORDER.indexOf(id) > ORDER.indexOf(from) ? 1 : -1, old = $(from);
+    const dir = ORDER().indexOf(id) > ORDER().indexOf(from) ? 1 : -1, old = $(from);
     if (!still.matches) {
       old.classList.add('leaving');
       old.animate([{ opacity: 1, transform: 'none', filter: 'blur(0)' }, { opacity: 0, transform: `translateX(${-18 * dir}px)`, filter: 'blur(5px)' }], { duration: 130, easing: 'ease-in', fill: 'forwards' });
@@ -518,7 +550,7 @@ function fit() {
   S.k = S.prefs.scale || 1;
   const key = [w, h, S.k].join();
   if (key === S.size) return;
-  S.size = key;
+  S.size = key; S.w = w; S.h = h; if (S.open && plugOf(S.tab)) plug();
   const st = document.body.style;
   st.setProperty('--ow', w + 'px'); st.setProperty('--oh', h + 'px'); st.setProperty('--k', S.k);
   send('openSize', { w: w * S.k, h: h * S.k });
@@ -777,7 +809,7 @@ function prefs() {
   const curve = el('input'); Object.assign(curve, { type: 'range', min: 6, max: 60, ariaLabel: 'Corner size' }); curve.value = P.corner_radius; paint(curve);
   curve.oninput = () => { paint(curve); send('cornerRadius', { v: +curve.value }); }; curve.onchange = () => setPref('corner_radius', +curve.value);
   const curveRow = set('Corner size', curve); curveRow.classList.add('fold'); curveRow.classList.toggle('shut', !P.corners);
-  const row = (...a) => { const d = el('div', 'set', null, [el('span', '', a[0]), a[1]]); return d; };
+  const row = (...a) => { const d = el('div', 'set', null, [el('span', '', a[0], [a[2] ? el('small', '', a[2]) : null]), a[1]]); return d; };
   const quit = el('button', 'btn', 'Quit'); quit.onclick = () => send('quit');
   const cal = S.events.access === 'ok' ? el('span', 'v', 'On') : S.events.access === 'denied' ? el('span', 'v', 'Allow in System Settings') : el('button', 'btn', 'Allow');
   if (S.events.access === 'ask') cal.onclick = () => send('calendar');
@@ -785,6 +817,12 @@ function prefs() {
   ub.disabled = busy; if (U.version && !busy) ub.classList.add('go');
   const news = U.version ? 'Ledge ' + U.version + ' is ready' : 'Ledge ' + (U.here || ''), said = U.state === 'failed' ? U.error : U.version ? 'You have ' + U.here : U.state === 'current' ? 'Up to date' : null;
   const upd = el('div', 'group', null, [set(news, ub, said), U.version && U.notes ? el('div', 'notes', U.notes.replace(/^- /gm, '• ')) : null, U.version ? null : flag('updates', 'Check for updates daily', 'Asks GitHub. Nothing installs until you say so')]);
+  const G = S.plugins, uses = p => p.hosts.length ? 'Can contact ' + p.hosts.join(' and ') : 'No internet access';
+  const shopB = btn(G.busy === 'list' ? 'Looking…' : 'Browse', () => send('plugList')); shopB.disabled = !!G.busy;
+  const plugs = el('div', 'group', null, [
+    ...G.have.map(p => { const rm = el('button', 'btn', 'Remove'); twice(rm, () => 'Remove with its data?', () => send('plugDel', { v: p.id })); return row(p.name, rm, uses(p)); }),
+    ...G.offers.map(p => { const old = G.have.some(h => h.id === p.id), b = btn(G.busy === p.id ? 'Getting it…' : old ? 'Update' : 'Get', () => send('plugGet', { v: p.id })); b.disabled = !!G.busy; return row(old ? p.name + ' ' + p.version : p.name, b, (p.about ? p.about + '. ' : '') + uses(p)); }),
+    row('Plugins', shopB, G.error || (G.looked && !G.offers.length ? 'You have them all' : 'Official ones only, from GitHub'))]);
   $('prefs').replaceChildren(...[
     U.version ? upd : null,
     el('div', 'group', null, [
@@ -824,7 +862,7 @@ function prefs() {
       set('Open at login', sw(S.login, v => send('login', { v }), 'Open at login')),
       row('Keyboard shortcut', el('span', 'v', '⌃⌥D')),
       row('Ledge', quit)]),
-    U.version ? null : upd].filter(Boolean));
+    plugs, U.version ? null : upd].filter(Boolean));
   $('prefs').scrollTop = at;
 }
 
@@ -851,7 +889,7 @@ addEventListener('keydown', e => {
     if (e.key === 'Enter' && shown[S.sel]) { copy(shown[S.sel]); return closeDock(); }
   }
   if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (+e.key >= 1 && +e.key <= 5) tab(TABS[e.key - 1][0]);
+  if (+e.key >= 1 && +e.key <= TABS.length) tab(TABS[e.key - 1][0]);
   if (e.key === '/') { e.preventDefault(); tab('clips'); $('q').focus(); }
   if (e.key === ' ' && S.tab === 'now' && S.media.title && !e.target.matches('button')) { e.preventDefault(); playPause(); }
 });
@@ -869,7 +907,7 @@ const ON = {
   geom(v) {
     const was = S.open, mi = document.querySelector('#mini img'), a = $('art');
     const small = !was && v.open && mi?.getBoundingClientRect(), large = was && !v.open && S.tab === 'now' && a.getBoundingClientRect();
-    Object.assign(S, { open: v.open, base: v.base, hole: v.hole, notch: v.notch, head: v.head, adjust: v.adjust, mk: Math.round(Math.max(.85, Math.min(1.7, v.bar / 30)) * 100) / 100 });
+    Object.assign(S, { ox: v.ox, top: v.top, open: v.open, base: v.base, hole: v.hole, notch: v.notch, head: v.head, adjust: v.adjust, mk: Math.round(Math.max(.85, Math.min(1.7, v.bar / 30)) * 100) / 100 });
     const c = document.body.classList, st = document.body.style;
     st.setProperty('--top', v.top + 'px'); st.setProperty('--bar', v.bar + 'px'); st.setProperty('--cw', v.closedW + 'px');
     for (const k of ['mx', 'ox', 'tx', 'ty', 'head']) st.setProperty('--' + k, v[k] + 'px');
@@ -880,6 +918,7 @@ const ON = {
     if (homeB.hidden === v.away) { homeB.hidden = !v.away; if (v.away) play(homeB, [{ opacity: 0, transform: 'scale(.4)' }, { opacity: 1, transform: 'none' }]); }
     if (!was && v.open) { if (S.tab === 'clips') clips(); if (S.tab === 'now') now(); fit(); }
     c.toggle('open', v.open);
+    if (v.open && plugOf(S.tab)) plug();
     if (!was && v.open) { $('tabs').place(false); arrive(S.tab, 0, -14, small ? $('artB') : null); }
     if (small && S.tab === 'now') fly(a, small);
     if (large) fly(document.querySelector('#mini img'), large);
@@ -889,7 +928,7 @@ const ON = {
       setTimeout(() => { if (S.open) return; if (S.big) grow(false); if (S.tab === 'prefs') tab('now'); }, 300);
     }
   },
-  tab, toast,
+  tab, toast, plugins,
   prefs(v) {
     // Rebuilding would cut animations short, so only do it when something really changed.
     const same = JSON.stringify(v) === JSON.stringify(S.prefs); S.prefs = v; $('tShape').sync(); $('pomoText').textContent = `${v.focus} min focus, ${v.rest} min break, then ${v.long_rest} min after four`; if (!same) { prefs(); clips(); } fit(); },

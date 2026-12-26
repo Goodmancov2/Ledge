@@ -2,6 +2,7 @@ mod clip;
 mod corners;
 mod img;
 mod media;
+mod plugins;
 mod screens;
 mod shape;
 mod signed;
@@ -37,6 +38,8 @@ struct Ui {
     id: u32,
     panel: Retained<Panel>,
     web: Retained<Web>,
+    clip: Retained<NSView>,
+    page: RefCell<Option<plugins::Page>>,
     layers: shape::Layers,
     drag: Retained<DragSource>,
 }
@@ -399,6 +402,7 @@ fn match_screens() {
     for id in docks() {
         if !want.contains(&id) {
             at_dock(id, || {
+                plugins::hide();
                 release_key();
                 OPEN.set(false);
                 ELSEWHERE.set(None);
@@ -954,6 +958,12 @@ fn close() {
     if OPEN.replace(false) {
         note_open();
         layout(true);
+        // Gone as soon as it has faded out.
+        later(300, || {
+            if !OPEN.get() {
+                plugins::hide();
+            }
+        });
     }
 }
 
@@ -1254,6 +1264,7 @@ fn on_message(m: Value) {
             layout(false);
             LAST.with_borrow(|l| l.iter().for_each(|(k, v)| emit_here(k, v)));
             match_screens();
+            plugins::tell();
             emit_shelf();
             emit_timers();
             emit("clips", &st(|s| s.clips.json()));
@@ -1443,6 +1454,11 @@ fn on_message(m: Value) {
         }
         #[cfg(debug_assertions)]
         "log" => eprintln!("{arg}"),
+        "plugShow" => plugins::show(&m),
+        "plugHide" => plugins::hide(),
+        "plugList" => plugins::browse(),
+        "plugGet" => plugins::get(arg),
+        "plugDel" => plugins::remove(arg),
         "updateLook" => drop(std::thread::spawn(|| update::look(true))),
         "updateInstall" => drop(std::thread::spawn(update::install)),
         "quit" => quit(),
@@ -1629,6 +1645,11 @@ fn build(mtm: MainThreadMarker, scale: f64) {
     panel.setIgnoresMouseEvents(true);
     panel.setAcceptsMouseMovedEvents(true);
     panel.setHidesOnDeactivate(false);
+    // Tests can run without showing anything.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("LEDGE_GHOST").is_some() {
+        panel.setAlphaValue(0.0);
+    }
     panel.setMovable(false);
     panel.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
 
@@ -1653,7 +1674,7 @@ fn build(mtm: MainThreadMarker, scale: f64) {
     let layers = shape::Layers::new(&host, &clip, scale);
 
     let drag: Retained<DragSource> = unsafe { msg_send![DragSource::alloc(mtm), init] };
-    UI.with_borrow_mut(|u| u.push(Rc::new(Ui { id: HERE.get(), panel: panel.clone(), web: web.clone(), layers, drag })));
+    UI.with_borrow_mut(|u| u.push(Rc::new(Ui { id: HERE.get(), panel: panel.clone(), web: web.clone(), clip, page: RefCell::new(None), layers, drag })));
     dress(&st(|s| s.saved.prefs.clone()));
 
     unsafe { web.loadHTMLString_baseURL(&NSString::from_str(include_str!("../ui/index.html")), None) };
@@ -1685,6 +1706,7 @@ fn main() {
     let next_id = saved.timers.iter().map(|t| t.id).max().unwrap_or(0);
     ST.set(Some(State { saved, clips, next_id, ring_ticks: 0 }));
 
+    plugins::start();
     match_screens();
     apply_prefs();
     update::start();

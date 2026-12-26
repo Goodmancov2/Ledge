@@ -34,20 +34,37 @@ pub fn sha256(b: &[u8]) -> String {
 
 /// Downloads over https only, redirects included. Tests may use local files.
 pub fn fetch(url: &str, max: u64) -> Result<Vec<u8>, String> {
+    curl(url, max, true).map_err(|c| match c {
+        22 => "GitHub doesn't have that file just now. Try again later.".into(),
+        63 => "The download is bigger than expected. Nothing was changed.".into(),
+        _ => "GitHub can't be reached. Check your internet connection.".into(),
+    })
+}
+
+/// For plugins: the one address that was checked, following no redirect to another.
+pub fn get(url: &str, max: u64) -> Result<Vec<u8>, String> {
+    curl(url, max, false).map_err(|c| match c {
+        22 => "The server refused the request".into(),
+        63 => "The answer is too big".into(),
+        _ => "No connection".into(),
+    })
+}
+
+fn curl(url: &str, max: u64, follow: bool) -> Result<Vec<u8>, i32> {
     let protocols = if cfg!(debug_assertions) { "=https,file" } else { "=https" };
     let out = Command::new("/usr/bin/curl")
         // -q: ignore any .curlrc
-        .args(["-q", "-fsSL", "--proto", protocols, "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "15", "--max-time", "120"])
+        .args(["-q", "-g", "-fsS", if follow { "-L" } else { "--no-location" }])
+        .args(["--proto", protocols, "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "15", "--max-time", if follow { "120" } else { "20" }])
         .args(["-A", "Ledge", "--max-filesize", &max.to_string(), "--", url])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| -1)?;
     match out.status.code() {
         Some(0) if out.stdout.len() as u64 <= max => Ok(out.stdout),
-        Some(22) => Err("GitHub doesn't have that file just now. Try again later.".into()),
-        Some(0 | 63) => Err("The download is bigger than expected. Nothing was changed.".into()),
-        _ => Err("GitHub can't be reached. Check your internet connection.".into()),
+        Some(0) => Err(63),
+        c => Err(c.unwrap_or(-1)),
     }
 }
 

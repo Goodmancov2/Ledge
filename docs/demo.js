@@ -221,7 +221,7 @@ window.fromLedge = m => {
     case 'awake': awake = on; break;
     case 'login': only(); emit('login', false); break;
     case 'updateLook': emit('update', { state: 'looking', here: VERSION }); setTimeout(() => emit('update', { state: 'current', here: VERSION }), 700); break;
-    case 'key': case 'volume': case 'mute': break;
+    case 'key': case 'volume': case 'mute': case 'plugHide': case 'plugShow': break;
     default: only();
   }
 };

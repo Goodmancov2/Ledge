@@ -34,6 +34,10 @@ A black dock for the top of the Mac screen, as a notch or a floating pill.
 
 ![Adjusting the size and position](docs/adjust.png)
 
+**Plugins** add more tabs. [Weather](https://github.com/Goodmancov2/Ledge-Plugins) is the first.
+
+![Weather](docs/weather.png)
+
 **Several screens** can each have their own dock. **Rounded screen corners** can be drawn over every app.
 
 ![Settings](docs/settings.png)
@@ -53,7 +57,8 @@ You need an Apple silicon Mac with macOS 14 or later.
 - **Move it for now:** hold the notch until it pulses, then drag it anywhere. A pill can be dragged straight away. It goes home when you stop using it, or when you click the home button.
 - **Move it for good:** choose Settings > Home position and size > Adjust. Drag it to move it, or pull an edge to resize it. **Reset** puts it back.
 - **Use more screens:** turn on each one in Settings, and choose which is the main one.
+- **Add a plugin:** choose Settings > Plugins > Browse, then Get. It shows which websites the plugin can contact.
 - **Update:** a dot on the settings button means a new version is ready. Open Settings and choose Update and reopen.
-- **Keys while open:** 1 to 5 switch pages, / searches the clipboard, arrows and Return pick a clip, Space plays or pauses.
+- **Keys while open:** number keys switch pages, / searches the clipboard, arrows and Return pick a clip, Space plays or pauses.
 
 Moving a file off the shelf follows Finder's rules: dropping it on the same disk moves it.
