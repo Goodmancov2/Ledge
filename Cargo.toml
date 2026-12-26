@@ -1,8 +1,8 @@
 [package]
 name = "ledge"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "A glass dock at the top of the screen for macOS"
+description = "A black dock at the top of the screen for macOS"
 
 [dependencies]
 objc2 = "0.6"
@@ -28,3 +28,8 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# Keeps test builds small.
+[profile.dev]
+debug = 0
+incremental = false

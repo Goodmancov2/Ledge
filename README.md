@@ -1,36 +1,58 @@
 # Ledge
 
-A black dock at the top of the Mac screen, written in Rust on AppKit. It looks like a notch by default, or a pill that floats just below the top edge.
+A black dock for the top of the Mac screen, as a notch or a floating pill.
 
-![The open dock, showing music, a Pomodoro and two calendar events](docs/home.png)
+![Ledge open on its Home page](docs/home.png)
 
-- **Home:** only what matters now. Music, running timers, the next events, something you just copied. Hide an event here and it stays in your calendar
-- **Shelf:** drag files to the top to hold them, drag them back out later. It remembers where files are and makes no copies. Dropping them elsewhere follows Finder's rules, so a drop on the same disk moves the file
-- **Clipboard:** text, images and files with search and pins. The handle at the bottom opens a larger list with previews. Skips entries password managers mark as private. Only pinned text is saved to disk
-- **Timers:** timers, alarms, daily alarms and Pomodoro
-- **Controls:** keep awake, dark mode, screenshot to clipboard, colour picker, display off, volume, CPU and memory
+## Demo
 
-## Build
+**[Try Ledge in your browser](https://goodmancov2.github.io/Ledge/)**. It is the app's own interface with made-up music and files.
 
-Needs macOS 14 or later and Rust.
+## Features
 
-    ./bundle.sh        # dist/Ledge.app and dist/ledge_v<version>.zip
-    cargo test
+**Home** shows only what matters now: music, running timers, your next events and anything you just copied.
 
-The app is signed ad hoc, not notarised, so macOS will warn about a copy downloaded from elsewhere.
+**Shelf** holds files for you. Drag them to the top, then drag them out where you need them.
 
-## Keys
+![Shelf](docs/shelf.png)
 
-Control-Option-D opens and closes it. Then: 1 to 5 switch tabs, / searches the clipboard, arrows and Return pick a clip, Space plays or pauses, Esc closes.
+**Clipboard** keeps text, images and files, with search and pins. It skips anything a password manager marks as private.
 
-## How it stays smooth
+![Clipboard](docs/clipboard.png)
 
-The window never moves or resizes. The black shape is a vector mask whose outlines are worked out ahead of time, and Core Animation plays them in the render server, so a busy app can't make it stutter. WebKit draws only the text and controls inside.
+**Timers** covers timers, alarms and Pomodoro.
 
-## Good to know
+![Timers](docs/timers.png)
 
-- Alarms ring only while Ledge is running and the Mac is awake. One missed during sleep rings on wake.
-- Now-playing uses Apple's private MediaRemote framework through `osascript`, so a macOS update could break it. Lifting WebKit's 60 fps limit also uses a private setting, and is skipped if it is missing.
-- State is in `~/Library/Application Support/Ledge/state.json`.
+**Controls** has keep awake, dark mode, screenshot, colour picker, display off and volume.
 
-Interface checked against [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky.
+![Controls](docs/controls.png)
+
+**Notch or pill**, any width and height, wherever you want it.
+
+![Pill](docs/pill.png)
+
+![Adjusting the size and position](docs/adjust.png)
+
+**Several screens** can each have their own dock. **Rounded screen corners** can be drawn over every app.
+
+![Settings](docs/settings.png)
+
+## Installation
+
+You need an Apple silicon Mac with macOS 14 or later.
+
+1. **[Download Ledge.dmg](https://github.com/Goodmancov2/Ledge/releases/latest/download/Ledge.dmg)** and open it.
+2. Drag Ledge onto Applications.
+3. Open Ledge from your Applications folder. macOS stops it the first time, because the app isn't notarised by Apple. To allow it, go to System Settings > Privacy & Security and choose Open Anyway.
+
+## Usage
+
+- **Open it:** move the pointer to the notch, or press Control-Option-D.
+- **Close it:** move away, press Esc, or click **–**. The pin keeps it open.
+- **Move it for now:** hold the notch until it pulses, then drag it anywhere. A pill can be dragged straight away. It goes home when you stop using it, or when you click the home button.
+- **Move it for good:** choose Settings > Home position and size > Adjust. Drag it to move it, or pull an edge to resize it. **Reset** puts it back.
+- **Use more screens:** turn on each one in Settings, and choose which is the main one.
+- **Keys while open:** 1 to 5 switch pages, / searches the clipboard, arrows and Return pick a clip, Space plays or pauses.
+
+Moving a file off the shelf follows Finder's rules: dropping it on the same disk moves it.

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ledge demo</title>
+<meta name="description" content="Try Ledge, a dock for the top of the Mac screen, in your browser.">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:#000}
+body{font:400 17px/26px -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;color:#10202c;-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none}
+#desk{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;background:linear-gradient(#8fa3b3,#c3ccd0 62%,#cfd2cd)}
+#hills{position:absolute;left:0;right:0;bottom:0;width:100%;height:46%}
+#menubar{position:absolute;inset:0 0 auto;height:30px;display:flex;justify-content:space-between;align-items:center;padding:0 16px;font-size:13px;font-weight:500;color:#fff;background:rgba(16,32,44,.16)}
+main{position:absolute;left:0;right:0;top:44%;text-align:center;padding:0 24px}
+h1{font-size:44px;line-height:52px;font-weight:600;letter-spacing:-.01em}
+main p{margin:8px auto 24px;max-width:460px}
+main a{display:inline-flex;align-items:center;height:44px;padding:0 24px;border-radius:22px;font-weight:500;color:inherit;text-decoration:none;background:rgba(255,255,255,.5)}
+main a:first-of-type{background:#10202c;color:#fff;margin-right:8px}
+main a:hover{background:rgba(255,255,255,.75)}main a:first-of-type:hover{background:#000}
+a:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#stage{position:absolute;left:0;top:0;width:1120px;height:880px;pointer-events:none;will-change:transform}
+#stage svg{position:absolute;inset:0;overflow:visible}
+#stage iframe{position:absolute;inset:0;width:1120px;height:880px;border:0;background:#000;pointer-events:auto;color-scheme:normal}
+.corner{position:absolute;pointer-events:none;background:#000;display:none}
+</style>
+</head>
+<body>
+<div id="desk">
+  <svg id="hills" viewBox="0 0 1200 400" preserveAspectRatio="none" aria-hidden="true"><path fill="#9aa9ad" d="M0 170C160 90 300 150 450 110s260-90 420-20 220 30 330 0v310H0z"/><path fill="#76898e" d="M0 260c180-80 330-10 520-50s300-70 420-20 180 40 260 20v190H0z"/><path fill="#4c6067" d="M0 340c220-60 380 0 600-30s380-60 600 0v90H0z"/></svg>
+  <div id="menubar"><span>Finder</span><span id="clock"></span></div>
+  <main>
+    <h1>Ledge</h1>
+    <p id="tip">Move the pointer up to the notch. Hold it to pick it up and carry it anywhere.</p>
+    <a href="https://github.com/Goodmancov2/Ledge/releases/latest/download/Ledge.dmg">Download for Mac</a>
+    <a href="https://github.com/Goodmancov2/Ledge">View on GitHub</a>
+  </main>
+  <div id="stage">
+    <svg id="under" width="1120" height="880" aria-hidden="true"><path id="shade" fill="#000"/></svg>
+    <iframe id="app" title="Ledge" src="app.html"></iframe>
+    <svg id="over" width="1120" height="880" aria-hidden="true"><path id="rim" fill="none" stroke="#fff"/><rect id="trayRim" width="455" height="103" rx="28" fill="none" stroke="#fff"/></svg>
+  </div>
+</div>
+<script src="demo.js"></script>
+</body>
+</html>

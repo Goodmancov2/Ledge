@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+- Notch and pill now flow into each other
+- Adjust mode: drag the dock to move it, pull an edge to resize it, or reset it
+- Hold the notch until it pulses, then carry it anywhere. A pill can be dragged straight away. It returns home when unused, or with the new home button
+- A dock on each screen you choose, with one set as the main screen
+- Minimise button next to the pin
+- Optional rounded black screen corners over every app
+- The edge now rises softly where the pointer enters, in place of the ripple
+- Rounder controls and more fluid menus
+- Mac installer and app icon
+- Live demo
+- Licence: free to use, change and share, but not to sell
+
 ## 0.2.0
 
 - Home page that shows only what matters now: music, running timers, the next events, fresh copies and shelf files

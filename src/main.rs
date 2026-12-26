@@ -1,6 +1,8 @@
 mod clip;
+mod corners;
 mod img;
 mod media;
+mod screens;
 mod shape;
 mod sys;
 mod timers;
@@ -15,10 +17,11 @@ use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use objc2_web_kit::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use timers::Timer;
@@ -26,11 +29,13 @@ use timers::Timer;
 /// Width of the drawn notch on displays that have none.
 const FAKE_NOTCH: f64 = 190.0;
 
+/// One dock on one screen. Clipboard, shelf, timers and settings are shared; whether it is
+/// open, where it was carried and so on belong to each dock.
 struct Ui {
+    id: u32,
     panel: Retained<Panel>,
     web: Retained<Web>,
     layers: shape::Layers,
-    sound: RefCell<Option<Retained<NSSound>>>,
     drag: Retained<DragSource>,
 }
 
@@ -54,8 +59,26 @@ struct Prefs {
     rest: i64,
     long_rest: i64,
     pomo_auto: bool,
-    /// Ripple the edge when the pointer enters.
+    /// Raise the edge where the pointer enters.
     ripple: bool,
+    /// Middle of the dock, in points from the middle of the screen.
+    x: f64,
+    /// Closed size for each shape. 0 fits the contents.
+    notch_w: f64,
+    notch_h: f64,
+    pill_w: f64,
+    pill_h: f64,
+    /// Size of the open dock, 1 = standard.
+    scale: f64,
+    /// Black rounded corners on every display, over all apps.
+    corners: bool,
+    corner_radius: f64,
+    /// Seconds unused before a carried dock flies home. 0 = never.
+    home_after: f64,
+    /// The screen that rings and answers the shortcut. Empty = the one with the menu bar.
+    main_screen: String,
+    /// Other screens with a dock of their own.
+    more_screens: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -75,8 +98,85 @@ impl Default for Prefs {
             long_rest: 15,
             pomo_auto: false,
             ripple: true,
+            x: 0.0,
+            notch_w: 0.0,
+            notch_h: 0.0,
+            pill_w: 0.0,
+            pill_h: 0.0,
+            scale: 1.0,
+            corners: false,
+            corner_radius: 20.0,
+            home_after: 5.0,
+            main_screen: String::new(),
+            more_screens: vec![],
         }
     }
+}
+
+const MAX_W: f64 = 600.0;
+const HEIGHTS: (f64, f64) = (22.0, 64.0);
+const MAX_GAP: f64 = 120.0;
+
+impl Prefs {
+    fn pill(&self) -> bool {
+        self.shape == "pill"
+    }
+
+    fn tidy(&mut self) {
+        let size = |v: f64, lo: f64, hi: f64| if v > 0.0 { v.clamp(lo, hi).round() } else { 0.0 };
+        self.pill_gap = self.pill_gap.clamp(0.0, MAX_GAP).round();
+        self.x = self.x.clamp(-10_000.0, 10_000.0).round();
+        self.scale = self.scale.clamp(0.8, 1.2);
+        self.home_after = self.home_after.clamp(0.0, 3600.0);
+        self.corner_radius = self.corner_radius.clamp(6.0, 60.0).round();
+        for w in [&mut self.notch_w, &mut self.pill_w] {
+            *w = size(*w, 60.0, MAX_W);
+        }
+        for h in [&mut self.notch_h, &mut self.pill_h] {
+            *h = size(*h, HEIGHTS.0, HEIGHTS.1);
+        }
+        self.max_clips = self.max_clips.clamp(10, 500);
+        for m in [&mut self.focus, &mut self.rest, &mut self.long_rest] {
+            *m = (*m).clamp(1, 180);
+        }
+    }
+
+    /// Everything the adjust mode can change, back to how it shipped. Keeps the chosen shape.
+    fn reset_place(&mut self) {
+        let d = Prefs::default();
+        (self.x, self.pill_gap, self.scale) = (d.x, d.pill_gap, d.scale);
+        (self.notch_w, self.notch_h, self.pill_w, self.pill_h) = (0.0, 0.0, 0.0, 0.0);
+    }
+}
+
+/// A part of the dock held by the pointer in adjust mode.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Body,
+    Left,
+    Right,
+    Bottom,
+}
+
+#[derive(Clone, Copy)]
+struct Grab {
+    part: Part,
+    from: NSPoint,
+    /// x, gap, w, h when it was picked up, and where they are now.
+    start: [f64; 4],
+    now: [f64; 4],
+    centred: bool,
+}
+
+/// A press on the dock that may turn into carrying it somewhere.
+#[derive(Clone, Copy)]
+struct Carry {
+    since: f64,
+    from: NSPoint,
+    lifted: bool,
+    /// Distance from the screen's middle and top.
+    start: (f64, f64),
+    now: (f64, f64),
 }
 
 /// What survives a restart. Clipboard history deliberately does not,
@@ -99,23 +199,71 @@ struct State {
     ring_ticks: u32,
 }
 
+/// A value kept separately for every dock.
+struct Per<T: Copy> {
+    all: RefCell<BTreeMap<u32, T>>,
+    first: T,
+}
+
+impl<T: Copy> Per<T> {
+    const fn new(first: T) -> Self {
+        Per { all: RefCell::new(BTreeMap::new()), first }
+    }
+}
+
+trait PerDock<T> {
+    fn get(&'static self) -> T;
+    fn replace(&'static self, v: T) -> T;
+    fn set(&'static self, v: T) {
+        self.replace(v);
+    }
+}
+
+impl<T: Copy + 'static> PerDock<T> for std::thread::LocalKey<Per<T>> {
+    fn get(&'static self) -> T {
+        self.with(|p| p.all.borrow().get(&HERE.get()).copied().unwrap_or(p.first))
+    }
+    fn replace(&'static self, v: T) -> T {
+        self.with(|p| p.all.borrow_mut().insert(HERE.get(), v).unwrap_or(p.first))
+    }
+}
+
 thread_local! {
-    static UI: OnceCell<Ui> = const { OnceCell::new() };
+    static UI: RefCell<Vec<Rc<Ui>>> = const { RefCell::new(Vec::new()) };
+    /// The dock being worked on. Everything below marked `Per` is looked up through it.
+    static HERE: Cell<u32> = const { Cell::new(0) };
+    static SOUND: RefCell<Option<Retained<NSSound>>> = const { RefCell::new(None) };
+    /// Last value of things that are only sent when they change, for docks added later.
+    static LAST: RefCell<HashMap<String, Value>> = RefCell::new(HashMap::new());
     static ST: RefCell<Option<State>> = const { RefCell::new(None) };
-    static OPEN: Cell<bool> = const { Cell::new(false) };
+    static OPEN: Per<bool> = const { Per::new(false) };
     /// Keep open although the pointer is elsewhere (hotkey, ringing).
-    static STICKY: Cell<bool> = const { Cell::new(false) };
-    static PINNED: Cell<bool> = const { Cell::new(false) };
-    static ALLOW_KEY: Cell<bool> = const { Cell::new(false) };
-    static AWAY: Cell<u32> = const { Cell::new(0) };
-    static CLOSED_W: Cell<f64> = const { Cell::new(FAKE_NOTCH) };
-    static OPEN_SIZE: Cell<(f64, f64)> = const { Cell::new((620.0, 200.0)) };
+    static STICKY: Per<bool> = const { Per::new(false) };
+    static PINNED: Per<bool> = const { Per::new(false) };
+    static ALLOW_KEY: Per<bool> = const { Per::new(false) };
+    static AWAY: Per<u32> = const { Per::new(0) };
+    /// Closed width that fits the contents, and the least they need.
+    static CLOSED_W: Per<(f64, f64)> = const { Per::new((FAKE_NOTCH, 60.0)) };
+    static ADJUST: Per<bool> = const { Per::new(false) };
+    static GRAB: Per<Option<Grab>> = const { Per::new(None) };
+    /// The window sliding: (start time, from, to).
+    static GLIDE: Per<Option<(f64, NSPoint, NSPoint)>> = const { Per::new(None) };
+    /// Where the user carried the dock, as distances from the screen's middle and top. None at home.
+    static ELSEWHERE: Per<Option<(f64, f64)>> = const { Per::new(None) };
+    static CARRY: Per<Option<Carry>> = const { Per::new(None) };
+    static CARRIED: Per<f64> = const { Per::new(0.0) };
+    /// Flying home: a notch stays a pill until it arrives.
+    static LANDING: Per<bool> = const { Per::new(false) };
+    static UNUSED: Per<f64> = const { Per::new(0.0) };
+    /// Stand-in pointer for tests: position and whether the button is down.
+    static FAKE_MOUSE: Cell<Option<(NSPoint, bool)>> = const { Cell::new(None) };
+    static OPEN_SIZE: Per<(f64, f64)> = const { Per::new((620.0, 200.0)) };
     /// Where the shape is (or is heading), in screen coordinates.
-    static AREA: Cell<NSRect> = const { Cell::new(NSRect::ZERO) };
-    static INSIDE: Cell<bool> = const { Cell::new(false) };
+    static AREA: Per<NSRect> = const { Per::new(NSRect::ZERO) };
+    static INSIDE: Per<bool> = const { Per::new(false) };
     static WATCHING: Cell<bool> = const { Cell::new(false) };
     static ICONS: RefCell<HashMap<String, (Option<SystemTime>, Option<String>)>> = RefCell::new(HashMap::new());
-    static SCREEN: Cell<(NSRect, f64)> = const { Cell::new((NSRect::ZERO, 0.0)) };
+    static SCREENS: RefCell<Vec<screens::Screen>> = const { RefCell::new(Vec::new()) };
     static DRAGGING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -126,14 +274,46 @@ pub fn on_main(f: impl FnOnce() + Send + 'static) {
 }
 
 fn later(ms: u64, f: impl FnOnce() + Send + 'static) {
+    let here = HERE.get();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(ms));
-        on_main(f);
+        on_main(move || at_dock(here, f));
     });
 }
 
-/// Sends an event to the web UI.
+/// Runs `f` for one dock.
+fn at_dock<R>(id: u32, f: impl FnOnce() -> R) -> R {
+    let was = HERE.replace(id);
+    let r = f();
+    HERE.set(was);
+    r
+}
+
+fn docks() -> Vec<u32> {
+    UI.with_borrow(|u| u.iter().map(|u| u.id).collect())
+}
+
+fn each_dock(f: impl Fn()) {
+    docks().into_iter().for_each(|d| at_dock(d, &f));
+}
+
+/// Sends an event to every dock.
 pub fn emit(kind: &str, v: &Value) {
+    if ["media", "events", "stats", "volume"].contains(&kind) {
+        LAST.with_borrow_mut(|l| {
+            let mut v = v.clone();
+            // Artwork is only sent when it changes.
+            if kind == "media" && v["art"].is_null() {
+                v["art"] = l.get(kind).map_or(Value::Null, |o| o["art"].clone());
+            }
+            l.insert(kind.into(), v);
+        });
+    }
+    each_dock(|| emit_here(kind, v));
+}
+
+/// Sends an event to this dock only.
+fn emit_here(kind: &str, v: &Value) {
     eval(&format!("ledge.on({},{})", json!(kind), v));
 }
 
@@ -142,7 +322,16 @@ fn eval(js: &str) {
 }
 
 fn ui<R>(f: impl FnOnce(&Ui) -> R) -> Option<R> {
-    UI.with(|u| u.get().map(f))
+    let u = UI.with_borrow(|u| u.iter().find(|u| u.id == HERE.get()).cloned());
+    u.map(|u| f(&u))
+}
+
+fn sound(play: bool) {
+    SOUND.with_borrow(|s| s.as_ref().map(|s| if play { s.play() } else { s.stop() }));
+}
+
+fn ringing() -> bool {
+    st(|s| s.saved.timers.iter().any(|t| t.ringing))
 }
 
 fn st<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -182,62 +371,427 @@ fn save() {
 
 // ---------- geometry ----------
 
-/// The screen with the menu bar: (frame, menu bar height, notch width, notch height).
+/// This dock's screen: (frame, menu bar height, notch width, notch height).
 fn screen() -> (NSRect, f64, f64, f64) {
-    let Some(s) = NSScreen::screens(mtm()).firstObject() else { return (NSRect::ZERO, 24.0, 0.0, 0.0) };
-    let f = s.frame();
-    let v = s.visibleFrame();
-    let bar = f.origin.y + f.size.height - v.origin.y - v.size.height;
-    let bar = if bar < 20.0 { NSStatusBar::systemStatusBar().thickness() } else { bar };
-    let inset = s.safeAreaInsets().top;
-    let notch = if inset > 0.0 {
-        f.size.width - s.auxiliaryTopLeftArea().size.width - s.auxiliaryTopRightArea().size.width
-    } else {
-        0.0
-    };
-    (f, bar, notch, inset)
+    SCREENS.with_borrow(|s| {
+        s.iter().find(|s| s.id == HERE.get()).map_or((NSRect::ZERO, 24.0, 0.0, 0.0), |s| (s.frame, s.bar, s.notch, s.inset))
+    })
+}
+
+fn main_dock() -> u32 {
+    let want = st(|s| s.saved.prefs.main_screen.clone());
+    SCREENS.with_borrow(|s| s.iter().find(|s| s.key == want).or(s.first()).map_or(0, |s| s.id))
+}
+
+/// Adds and removes docks to match the connected screens and the settings.
+fn match_screens() {
+    let now = screens::list(mtm());
+    let changed = SCREENS.with_borrow(|s| *s != now);
+    SCREENS.set(now.clone());
+    let main = main_dock();
+    let more = st(|s| s.saved.prefs.more_screens.clone());
+    let want: Vec<u32> = now.iter().filter(|s| s.id == main || more.contains(&s.key)).map(|s| s.id).collect();
+    for id in docks() {
+        if !want.contains(&id) {
+            at_dock(id, || {
+                release_key();
+                OPEN.set(false);
+                ELSEWHERE.set(None);
+                CARRY.set(None);
+                GRAB.set(None);
+                ADJUST.set(false);
+                GLIDE.set(None);
+                INSIDE.set(false);
+            });
+            let gone = UI.with_borrow_mut(|u| u.iter().position(|u| u.id == id).map(|i| u.remove(i)));
+            if let Some(u) = gone {
+                u.panel.orderOut(None);
+                unsafe { u.web.configuration().userContentController().removeAllScriptMessageHandlers() };
+                u.panel.close();
+            }
+        }
+    }
+    let have = docks();
+    for s in now.iter().filter(|s| want.contains(&s.id) && !have.contains(&s.id)) {
+        at_dock(s.id, || build(mtm(), s.scale));
+    }
+    if changed {
+        each_dock(|| layout(false));
+    }
+    emit("screens", &json!(now.iter().map(|s| json!({"key": s.key, "name": s.name, "main": s.id == main, "on": want.contains(&s.id)})).collect::<Vec<_>>()));
+}
+
+fn mouse() -> NSPoint {
+    FAKE_MOUSE.get().map_or_else(NSEvent::mouseLocation, |m| m.0)
+}
+
+fn button_down() -> bool {
+    FAKE_MOUSE.get().map_or_else(|| NSEvent::pressedMouseButtons() != 0, |m| m.1)
+}
+
+/// Closed width and height for the current settings.
+fn closed_size(p: &Prefs) -> (f64, f64) {
+    let (_, bar, _, inset) = screen();
+    let (w, h, auto_h) = if p.pill() { (p.pill_w, p.pill_h, 30.0) } else { (p.notch_w, p.notch_h, bar) };
+    let (fit, least) = CLOSED_W.get();
+    // Never shorter than a real notch it sits on.
+    let low = if !p.pill() && p.x == 0.0 { inset } else { 0.0 };
+    (if w > 0.0 { w.max(least) } else { fit }, if h > 0.0 { h.max(low) } else { auto_h })
+}
+
+/// Keeps something `w` wide, centred on `c`, on the screen.
+fn on_screen(c: f64, w: f64, f: NSRect) -> f64 {
+    let half = (w / 2.0 + 10.0).min(f.size.width / 2.0);
+    c.clamp(f.origin.x + half, f.origin.x + f.size.width - half)
 }
 
 fn layout(animate: bool) {
     let (f, bar, real_notch, _) = screen();
     let prefs = st(|s| s.saved.prefs.clone());
-    let (open, notch) = (OPEN.get(), prefs.shape != "pill");
-    let closed_h = if notch { bar } else { 30.0 };
-    let (w, h) = if open { OPEN_SIZE.get() } else { (CLOSED_W.get(), closed_h) };
+    let (open, adjust, elsewhere) = (OPEN.get(), ADJUST.get(), ELSEWHERE.get());
+    let notch = !prefs.pill() && elsewhere.is_none() && !LANDING.get();
+    // Moved away from a real notch, it is drawn like any other.
+    let real_notch = if prefs.x == 0.0 && notch { real_notch } else { 0.0 };
+    let (cw, ch) = closed_size(&prefs);
+    let (ow, oh) = OPEN_SIZE.get();
+    let (x, down) = elsewhere.unwrap_or((prefs.x, if notch { 0.0 } else if prefs.pill() { prefs.pill_gap } else { 6.0 }));
+    // Carried away from the top, the window goes along; the open dock moves up if it wouldn't fit.
+    let closed_down = down.clamp(0.0, f.size.height - ch - 10.0);
+    let open_down = if elsewhere.is_some() { closed_down.min((f.size.height - oh - 10.0).max(0.0)) } else { closed_down };
+    let sunk = if elsewhere.is_some() { open_down } else { 0.0 };
+    let gap = if open { open_down } else { closed_down } - sunk;
+
+    // The closed shape goes where the user put it; the open one stays on screen; the window
+    // follows, but keeps inside the screen so the open shape always fits in it.
+    let middle = f.origin.x + f.size.width / 2.0;
+    let closed_at = on_screen(middle + x, cw, f);
+    let open_at = on_screen(closed_at, ow, f);
+    let win_at = if f.size.width > shape::WIN_W {
+        closed_at.clamp(f.origin.x + shape::WIN_W / 2.0, f.origin.x + f.size.width - shape::WIN_W / 2.0)
+    } else {
+        middle
+    };
+    let (w, h, at) = if open { (ow, oh, open_at) } else { (cw, ch, closed_at) };
     let s = shape::Shape {
         notch,
         w,
         h,
-        gap: if notch { 0.0 } else { prefs.pill_gap },
-        radius: if open { 28.0 } else if notch { 10.0 } else { 15.0 },
+        gap,
+        radius: if open { 34.0 } else if notch { (ch / 3.0).clamp(8.0, 18.0) } else { ch / 2.0 },
+        off: at - win_at,
     };
     let win = NSRect::new(
-        NSPoint::new((f.origin.x + (f.size.width - shape::WIN_W) / 2.0).round(), f.origin.y + f.size.height - shape::WIN_H + shape::OVER),
+        NSPoint::new((win_at - shape::WIN_W / 2.0).round(), f.origin.y + f.size.height - shape::WIN_H + shape::OVER - sunk),
         NSSize::new(shape::WIN_W, shape::WIN_H),
     );
-    let (at, size) = shape::rect(s);
-    AREA.set(NSRect::new(NSPoint::new(win.origin.x + at.x, win.origin.y + at.y), size));
-    ui(|u| {
-        if u.panel.frame() != win {
-            u.panel.setFrame_display(win, true);
-        }
-        u.layers.morph(s, open, animate, calm());
+    let (o, size) = shape::rect(s);
+    let area = NSRect::new(NSPoint::new(win.origin.x + o.x, win.origin.y + o.y), size);
+    let (tray_at, tray_top) = (on_screen(closed_at, shape::TRAY.width, f) - win_at, shape::OVER + gap + ch + 12.0);
+    AREA.set(if adjust {
+        // Covers the shape, the tray and the space between.
+        let l = area.origin.x.min(win.origin.x + shape::WIN_W / 2.0 + tray_at - shape::TRAY.width / 2.0);
+        let r = (area.origin.x + size.width).max(win.origin.x + shape::WIN_W / 2.0 + tray_at + shape::TRAY.width / 2.0);
+        let low = win.origin.y + shape::WIN_H - tray_top - shape::TRAY.height;
+        NSRect::new(NSPoint::new(l, low), NSSize::new(r - l, area.origin.y + size.height - low))
+    } else {
+        area
     });
-    emit("geom", &json!({
-        "open": open, "shape": prefs.shape, "bar": closed_h, "top": shape::OVER + s.gap, "closedW": CLOSED_W.get(),
+    move_window(win, animate && !calm());
+    ui(|u| {
+        u.layers.morph(s, open, animate, calm());
+        u.layers.tray(adjust.then_some((tray_at, tray_top)), calm());
+    });
+    emit_here("geom", &json!({
+        "open": open, "shape": prefs.shape, "bar": ch, "head": if notch { bar } else { 30.0 }, "top": shape::OVER + gap, "closedW": cw, "notch": notch,
+        "mx": closed_at - win_at, "ox": open_at - win_at, "x": closed_at - middle, "gap": gap, "away": elsewhere.is_some(),
+        "adjust": adjust, "held": GRAB.get().is_some(), "tx": tray_at, "ty": tray_top,
         "hole": if notch { real_notch } else { 0.0 },
-        "base": if !notch { 0.0 } else if real_notch > 0.0 { real_notch } else { FAKE_NOTCH },
+        "base": if prefs.pill() { 0.0 } else if real_notch > 0.0 { real_notch } else { FAKE_NOTCH },
     }));
     track();
 }
 
+/// Puts the window at `win`, sliding there if asked.
+fn move_window(win: NSRect, animate: bool) {
+    let Some(from) = ui(|u| u.panel.frame()) else { return };
+    let to = win.origin;
+    if !animate || from.size != win.size {
+        GLIDE.set(None);
+        if from.size != win.size {
+            ui(|u| u.panel.setFrame_display(win, true));
+        } else if from.origin != to {
+            ui(|u| u.panel.setFrameOrigin(to));
+        }
+        return;
+    }
+    if GLIDE.get().map_or(from.origin, |g| g.2) == to {
+        return;
+    }
+    let idle = GLIDE.replace(Some((clock(), from.origin, to))).is_none();
+    if idle {
+        every_frame(|| {
+            let Some((t0, from, to)) = GLIDE.get() else { return false };
+            let (t, zeta, omega) = (clock() - t0, 0.84f64, 13.0);
+            let wd = omega * (1.0 - zeta * zeta).sqrt();
+            let k = (-zeta * omega * t).exp() * ((wd * t).cos() + zeta * omega / wd * (wd * t).sin());
+            let done = t > 0.9;
+            let at = if done { to } else { NSPoint::new(to.x + (from.x - to.x) * k, to.y + (from.y - to.y) * k) };
+            ui(|u| u.panel.setFrameOrigin(at));
+            if done {
+                GLIDE.set(None);
+            }
+            !done
+        });
+    }
+}
+
+fn clock() -> f64 {
+    NSProcessInfo::processInfo().systemUptime()
+}
+
+/// Runs `f` about 240 times a second until it returns false.
+fn every_frame(f: impl Fn() -> bool + 'static) {
+    let here = HERE.get();
+    let block = RcBlock::new(move |t: std::ptr::NonNull<NSTimer>| {
+        if !at_dock(here, &f) {
+            unsafe { t.as_ref() }.invalidate();
+        }
+    });
+    unsafe {
+        let t = NSTimer::timerWithTimeInterval_repeats_block(1.0 / 240.0, true, &block);
+        NSRunLoop::currentRunLoop().addTimer_forMode(&t, NSRunLoopCommonModes);
+    }
+}
+
+// ---------- carrying the dock ----------
+
+fn haptic() {
+    NSHapticFeedbackManager::defaultPerformer()
+        .performFeedbackPattern_performanceTime(NSHapticFeedbackPattern::Alignment, NSHapticFeedbackPerformanceTime::Now);
+}
+
+/// The pointer went down on the dock. A pill comes along as soon as it is dragged; a notch
+/// has to be held for a moment first, then pulses and lets go of the screen's edge.
+fn hold() {
+    if ADJUST.get() || CARRY.get().is_some() {
+        return;
+    }
+    let area = AREA.get();
+    let (f, ..) = screen();
+    let start = (
+        area.origin.x + area.size.width / 2.0 - f.origin.x - f.size.width / 2.0,
+        f.origin.y + f.size.height - area.origin.y - area.size.height,
+    );
+    CARRY.set(Some(Carry { since: clock(), from: mouse(), lifted: false, start, now: start }));
+    every_frame(|| {
+        let Some(mut c) = CARRY.get() else { return false };
+        let (m, held) = (mouse(), button_down());
+        let (dx, dy) = (m.x - c.from.x, c.from.y - m.y);
+        if !c.lifted {
+            let loose = ELSEWHERE.get().is_some() || st(|s| s.saved.prefs.pill());
+            let moved = dx.hypot(dy);
+            if !held || (!loose && moved > 12.0) {
+                CARRY.set(None);
+                return false;
+            }
+            if !(loose && moved > 5.0) && clock() - c.since < 0.5 {
+                return true;
+            }
+            c.lifted = true;
+            c.from = m;
+            CARRY.set(Some(c));
+            LANDING.set(false);
+            ELSEWHERE.set(Some(c.start));
+            haptic();
+            layout(!loose);
+            ui(|u| u.layers.pulse());
+            return true;
+        }
+        let to = (c.start.0 + dx, (c.start.1 + dy).max(0.0));
+        let mut rest = true;
+        for (now, to) in [(&mut c.now.0, to.0), (&mut c.now.1, to.1)] {
+            if (to - *now).abs() < 0.5 {
+                *now = to;
+            } else {
+                *now += (to - *now) * 0.35;
+                rest = false;
+            }
+        }
+        ELSEWHERE.set(Some(c.now));
+        let end = !held && rest;
+        CARRY.set(if end { None } else { Some(c) });
+        layout(false);
+        if end {
+            CARRIED.set(clock());
+            UNUSED.set(clock());
+            // Dropped close to home, it goes the rest of the way itself.
+            let p = st(|s| s.saved.prefs.clone());
+            let up = if p.pill() { p.pill_gap } else { 0.0 };
+            if (c.now.0 - p.x).abs() < 40.0 && (c.now.1 - up).abs() < 24.0 {
+                go_home();
+            }
+        }
+        !end
+    });
+}
+
+fn go_home() {
+    if ELSEWHERE.replace(None).is_none() {
+        return;
+    }
+    CARRY.set(None);
+    if !st(|s| s.saved.prefs.pill()) && !calm() {
+        LANDING.set(true);
+        later(300, || {
+            if LANDING.replace(false) {
+                layout(true);
+            }
+        });
+    }
+    settle();
+}
+
+// ---------- adjust mode: move and resize the closed dock directly ----------
+
+fn adjust(on: bool) {
+    if ADJUST.replace(on) == on {
+        return;
+    }
+    GRAB.set(None);
+    if on {
+        ELSEWHERE.set(None);
+        CARRY.set(None);
+        PINNED.set(false);
+        STICKY.set(false);
+        emit_here("pin", &json!(false));
+        OPEN.set(false);
+        note_open();
+        take_key(); // for the arrow keys and Esc
+    } else {
+        release_key();
+        save();
+        emit("prefs", &st(|s| json!(s.saved.prefs)));
+    }
+    layout(true);
+}
+
+/// x, gap, w and h as they are on screen.
+fn place() -> [f64; 4] {
+    let p = st(|s| s.saved.prefs.clone());
+    let (f, ..) = screen();
+    let (w, h) = closed_size(&p);
+    let middle = f.origin.x + f.size.width / 2.0;
+    [on_screen(middle + p.x, w, f) - middle, p.pill_gap, w, h]
+}
+
+fn set_place(part: Part, v: [f64; 4]) {
+    st(|s| {
+        let p = &mut s.saved.prefs;
+        match (part, p.pill()) {
+            (Part::Body, pill) => {
+                p.x = v[0];
+                if pill {
+                    p.pill_gap = v[1];
+                }
+            }
+            (Part::Bottom, true) => p.pill_h = v[3],
+            (Part::Bottom, false) => p.notch_h = v[3],
+            (_, true) => p.pill_w = v[2],
+            (_, false) => p.notch_w = v[2],
+        }
+        p.tidy();
+    });
+}
+
+fn grab(part: Part) {
+    let start = place();
+    let busy = GRAB.replace(Some(Grab { part, from: mouse(), start, now: start, centred: start[0] == 0.0 })).is_some();
+    if busy {
+        return;
+    }
+    every_frame(|| {
+        let Some(mut g) = GRAB.get() else { return false };
+        let (m, held) = (mouse(), button_down());
+        let (dx, dy) = (m.x - g.from.x, g.from.y - m.y);
+        let mut to = g.start;
+        match g.part {
+            Part::Body => {
+                to[0] += dx;
+                to[1] = (to[1] + dy).clamp(0.0, MAX_GAP);
+                // Settles into the middle of the screen.
+                let centred = to[0].abs() < 12.0;
+                if centred {
+                    to[0] = 0.0;
+                }
+                if centred && !g.centred {
+                    haptic();
+                }
+                g.centred = centred;
+            }
+            // Grows from the middle, so both sides move.
+            Part::Left => to[2] = (to[2] - 2.0 * dx).clamp(CLOSED_W.get().1, MAX_W),
+            Part::Right => to[2] = (to[2] + 2.0 * dx).clamp(CLOSED_W.get().1, MAX_W),
+            Part::Bottom => to[3] = (to[3] + dy).clamp(HEIGHTS.0, HEIGHTS.1),
+        }
+        // Trails the hand very slightly, which hides jitter and softens the snap.
+        let mut rest = true;
+        for i in 0..4 {
+            let gap = to[i] - g.now[i];
+            if gap.abs() < 0.5 {
+                g.now[i] = to[i];
+            } else {
+                g.now[i] += gap * 0.3;
+                rest = false;
+            }
+        }
+        let before = place();
+        set_place(g.part, g.now);
+        let end = !held && rest;
+        GRAB.set(if end { None } else { Some(g) });
+        if end || before != place() {
+            each_dock(|| layout(false));
+        }
+        if end {
+            save();
+        }
+        !end
+    });
+}
+
+fn nudge(m: &Value) {
+    let d = |k: &str| m[k].as_f64().unwrap_or(0.0);
+    let mut v = place();
+    for (i, k) in ["x", "y", "w", "h"].iter().enumerate() {
+        v[i] += d(k);
+    }
+    v[2] = v[2].clamp(CLOSED_W.get().1, MAX_W);
+    v[3] = v[3].clamp(HEIGHTS.0, HEIGHTS.1);
+    set_place(if d("w") != 0.0 { Part::Right } else if d("h") != 0.0 { Part::Bottom } else { Part::Body }, v);
+    each_dock(|| layout(true));
+}
+
+fn show_corners() {
+    corners::update(st(|s| if s.saved.prefs.corners { s.saved.prefs.corner_radius } else { 0.0 }));
+}
+
 /// Applies settings that live outside the web UI.
 fn apply_prefs() {
+    show_corners();
     let p = st(|s| {
         s.clips.record = s.saved.prefs.record_clips;
         s.clips.max = s.saved.prefs.max_clips;
         s.saved.prefs.clone()
     });
+    if let Some(s) = NSSound::soundNamed(&NSString::from_str(&p.sound)) {
+        s.setLoops(true);
+        if let Some(old) = SOUND.replace(Some(s)) {
+            old.stop();
+        }
+    }
+    each_dock(|| dress(&p));
+}
+
+fn dress(p: &Prefs) {
     ui(|u| {
         let mut b = NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::Stationary
@@ -248,40 +802,41 @@ fn apply_prefs() {
             b |= NSWindowCollectionBehavior::FullScreenNone;
         }
         u.panel.setCollectionBehavior(b);
-        if let Some(s) = NSSound::soundNamed(&NSString::from_str(&p.sound)) {
-            s.setLoops(true);
-            if let Some(old) = u.sound.replace(Some(s)) {
-                old.stop();
-            }
-        }
     });
 }
 
 fn set_prefs(v: Value) {
     let Ok(mut p) = serde_json::from_value::<Prefs>(v) else { return };
-    p.pill_gap = p.pill_gap.clamp(0.0, 80.0);
-    p.max_clips = p.max_clips.clamp(10, 500);
-    for m in [&mut p.focus, &mut p.rest, &mut p.long_rest] {
-        *m = (*m).clamp(1, 180);
-    }
+    p.tidy();
     let old = st(|s| std::mem::replace(&mut s.saved.prefs, p.clone()));
     apply_prefs();
     if old.sound != p.sound {
         // Play the new sound once as a preview.
-        ui(|u| u.sound.borrow().as_ref().map(|s| s.play()));
+        sound(true);
         later(900, || {
-            if !st(|s| s.saved.timers.iter().any(|t| t.ringing)) {
-                ui(|u| u.sound.borrow().as_ref().map(|s| s.stop()));
+            if !ringing() {
+                sound(false);
             }
         });
     }
     save();
     emit("prefs", &json!(p));
-    if old.shape != p.shape || old.pill_gap != p.pill_gap {
-        STICKY.set(true); // the dock may move out from under the pointer
-        later(2500, || STICKY.set(st(|s| s.saved.timers.iter().any(|t| t.ringing))));
-        layout(true);
+    let place = |p: &Prefs| (p.shape.clone(), [p.x, p.pill_gap, p.notch_w, p.notch_h, p.pill_w, p.pill_h, p.scale]);
+    if place(&old) != place(&p) {
+        each_dock(settle);
     }
+    if old.main_screen != p.main_screen || old.more_screens != p.more_screens {
+        match_screens();
+    }
+}
+
+/// Moves to a new place. The dock may leave the pointer behind, so it stays open for a moment.
+fn settle() {
+    if OPEN.get() {
+        STICKY.set(true);
+        later(2500, || STICKY.set(ringing() && HERE.get() == main_dock()));
+    }
+    layout(true);
 }
 
 fn calm() -> bool {
@@ -289,30 +844,33 @@ fn calm() -> bool {
 }
 
 fn pointer_inside() -> bool {
-    let (p, f) = (NSEvent::mouseLocation(), AREA.get());
-    // Open-ended above, so the very top row of pixels counts.
-    p.x >= f.origin.x - 4.0 && p.x <= f.origin.x + f.size.width + 4.0 && p.y >= f.origin.y - 4.0
+    let (p, f) = (mouse(), AREA.get());
+    let top = f.origin.y + f.size.height;
+    let (s, ..) = screen();
+    // Open-ended above when near the top, so the very top row of pixels counts.
+    (p.y <= top + 4.0 || top > s.origin.y + s.size.height - 16.0)
+        && p.x >= f.origin.x - 4.0 && p.x <= f.origin.x + f.size.width + 4.0 && p.y >= f.origin.y - 4.0
 }
 
 /// The window is much larger than the shape, so it only accepts the mouse while the
 /// pointer is over the shape. Everywhere else, clicks go to the app below.
 fn track() {
-    let inside = pointer_inside();
+    let inside = pointer_inside() || GRAB.get().is_some() || CARRY.get().is_some_and(|c| c.lifted);
     if INSIDE.replace(inside) == inside {
         return;
     }
-    let ripple = inside && !calm() && st(|s| s.saved.prefs.ripple);
+    let swell = inside && !ADJUST.get() && !calm() && st(|s| s.saved.prefs.ripple);
     ui(|u| {
         u.panel.setIgnoresMouseEvents(!inside);
-        if ripple {
-            let (p, o) = (NSEvent::mouseLocation(), u.panel.frame().origin);
-            u.layers.ripple(NSPoint::new(p.x - o.x, p.y - o.y), if OPEN.get() { 3.5 } else { 2.5 });
+        if swell {
+            let (p, o) = (mouse(), u.panel.frame().origin);
+            u.layers.swell(NSPoint::new(p.x - o.x, p.y - o.y), if OPEN.get() { 6.0 } else { 7.0 });
         }
     });
-    if inside && !OPEN.get() && st(|s| s.saved.prefs.open_on != "click") && NSEvent::pressedMouseButtons() == 0 {
+    if inside && !OPEN.get() && !ADJUST.get() && st(|s| s.saved.prefs.open_on != "click") && !button_down() {
         // A short dwell, so passing over the menu bar doesn't open it.
         later(140, || {
-            if pointer_inside() {
+            if pointer_inside() && !ADJUST.get() && !button_down() && CARRY.get().is_none() {
                 open(None)
             }
         });
@@ -326,8 +884,8 @@ fn watch_drag() {
         return;
     }
     let block = RcBlock::new(|t: std::ptr::NonNull<NSTimer>| {
-        track();
-        if NSEvent::pressedMouseButtons() == 0 {
+        each_dock(track);
+        if !button_down() {
             WATCHING.set(false);
             unsafe { t.as_ref() }.invalidate();
         }
@@ -341,7 +899,7 @@ fn watch_drag() {
 fn watch_pointer() {
     let mask = NSEventMask::MouseMoved | NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseDown;
     let seen = |e: &NSEvent| {
-        track();
+        each_dock(track);
         if e.r#type() == NSEventType::LeftMouseDown {
             watch_drag();
         }
@@ -356,15 +914,25 @@ fn watch_pointer() {
     std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) });
 }
 
+/// Stats are only gathered while some dock is open.
+fn note_open() {
+    sys::OPEN.store(docks().into_iter().any(|d| at_dock(d, || OPEN.get())), Ordering::Relaxed);
+}
+
 fn open(tab: Option<&str>) {
     AWAY.set(0);
+    if ADJUST.replace(false) {
+        GRAB.set(None);
+        release_key();
+        save();
+    }
     if let Some(t) = tab {
-        emit("tab", &json!(t));
+        emit_here("tab", &json!(t));
     }
     if OPEN.replace(true) {
         return;
     }
-    sys::OPEN.store(true, Ordering::Relaxed);
+    note_open();
     layout(true);
     // Keep the main thread free until the shape has settled.
     later(350, || {
@@ -378,7 +946,7 @@ fn close() {
     STICKY.set(false);
     release_key();
     if OPEN.replace(false) {
-        sys::OPEN.store(false, Ordering::Relaxed);
+        note_open();
         layout(true);
     }
 }
@@ -493,8 +1061,8 @@ fn timers_changed() {
         s.saved.timers.iter().any(|t| t.ringing)
     });
     if !ringing {
-        STICKY.set(false);
-        ui(|u| u.sound.borrow().as_ref().map(|s| s.stop()));
+        each_dock(|| STICKY.set(false));
+        sound(false);
     }
     save();
     emit_timers();
@@ -562,7 +1130,7 @@ fn tick() {
     }
 
     let now = timers::now();
-    let (fired, ringing) = st(|s| {
+    let (fired, loud) = st(|s| {
         let fired = s.saved.timers.iter_mut().fold(false, |a, t| t.check(now) || a);
         let ringing = s.saved.timers.iter().any(|t| t.ringing);
         s.ring_ticks = if fired || !ringing { 0 } else { s.ring_ticks + 1 };
@@ -578,32 +1146,51 @@ fn tick() {
             s.saved.timers.iter().any(|t| t.ringing)
         });
         timers_changed();
-        open(Some("time"));
-        ui(|u| u.sound.borrow().as_ref().map(|s| s.play()));
-        STICKY.set(true);
-        if !still {
-            later(3000, || {
-                if !st(|s| s.saved.timers.iter().any(|t| t.ringing)) {
-                    STICKY.set(false);
-                    ui(|u| u.sound.borrow().as_ref().map(|s| s.stop()));
-                }
-            });
-        }
+        sound(true);
+        at_dock(main_dock(), || {
+            open(Some("time"));
+            STICKY.set(true);
+            if !still {
+                later(3000, || {
+                    if !ringing() {
+                        STICKY.set(false);
+                        sound(false);
+                    }
+                });
+            }
+        });
     }
     // Stop the noise after a minute; the dock stays open.
-    if ringing && st(|s| s.ring_ticks) == 150 {
-        ui(|u| u.sound.borrow().as_ref().map(|s| s.stop()));
+    if loud && st(|s| s.ring_ticks) == 150 {
+        sound(false);
     }
 
+    // Displays come and go.
+    show_corners();
+    let now = screens::list(mtm());
+    if SCREENS.with_borrow(|s| *s != now) {
+        match_screens();
+    }
+    each_dock(tend);
+}
+
+/// The part of a tick that each dock does for itself.
+fn tend() {
     track();
-    let (f, bar, ..) = screen();
-    if SCREEN.replace((f, bar)) != (f, bar) {
-        layout(false);
+
+    // A carried dock flies home once nobody is using it.
+    if OPEN.get() || CARRY.get().is_some() || pointer_inside() {
+        UNUSED.set(clock());
+    } else if ELSEWHERE.get().is_some() {
+        let wait = st(|s| s.saved.prefs.home_after);
+        if wait > 0.0 && clock() - UNUSED.get() >= wait {
+            go_home();
+        }
     }
 
     if OPEN.get() {
         let keyed = ui(|u| u.panel.isKeyWindow()).unwrap_or(false);
-        if pointer_inside() || STICKY.get() || PINNED.get() || keyed {
+        if pointer_inside() || CARRY.get().is_some() || STICKY.get() || PINNED.get() || keyed {
             AWAY.set(0);
         } else {
             AWAY.set(AWAY.get() + 1);
@@ -619,10 +1206,21 @@ pub fn hidden_events() -> Vec<String> {
     st(|s| s.saved.hidden.iter().map(|h| h.0.clone()).collect())
 }
 
+/// The shortcut goes to the dock on the pointer's screen, or else the main one.
 fn hotkey() {
-    if OPEN.get() {
+    let m = mouse();
+    let near = SCREENS.with_borrow(|s| {
+        s.iter().find(|s| m.x >= s.frame.origin.x && m.x < s.frame.origin.x + s.frame.size.width && m.y >= s.frame.origin.y && m.y <= s.frame.origin.y + s.frame.size.height).map(|s| s.id)
+    });
+    at_dock(near.filter(|d| docks().contains(d)).unwrap_or_else(main_dock), toggle);
+}
+
+fn toggle() {
+    if ADJUST.get() {
+        adjust(false);
+    } else if OPEN.get() {
         PINNED.set(false);
-        emit("pin", &json!(false));
+        emit_here("pin", &json!(false));
         close();
     } else {
         open(None);
@@ -640,28 +1238,57 @@ fn on_message(m: Value) {
     let on = m["v"].as_bool().unwrap_or(false);
     match m["t"].as_str().unwrap_or("") {
         "ready" => {
-            emit("symbols", &img::symbols());
-            emit("prefs", &st(|s| json!(s.saved.prefs)));
+            emit_here("symbols", &img::symbols());
+            emit_here("prefs", &st(|s| json!(s.saved.prefs)));
             layout(false);
+            LAST.with_borrow(|l| l.iter().for_each(|(k, v)| emit_here(k, v)));
+            match_screens();
             emit_shelf();
             emit_timers();
             emit("clips", &st(|s| s.clips.json()));
             emit("login", &json!(login_enabled()));
         }
         "closedWidth" => {
-            let w = m["v"].as_f64().unwrap_or(FAKE_NOTCH).clamp(60.0, 460.0).round();
+            let n = |k: &str| m[k].as_f64().unwrap_or(FAKE_NOTCH).clamp(60.0, MAX_W).round();
+            let w = (n("v"), n("min"));
             if CLOSED_W.replace(w) != w && !OPEN.get() {
-                layout(true);
+                layout(GRAB.get().is_none());
             }
         }
         "openSize" => {
             let n = |k: &str, d: f64, hi: f64| m[k].as_f64().unwrap_or(d).clamp(120.0, hi).round();
-            let v = (n("w", 620.0, 900.0), n("h", 200.0, 640.0));
+            let v = (n("w", 620.0, 1040.0), n("h", 200.0, 740.0));
             if OPEN_SIZE.replace(v) != v && OPEN.get() {
                 layout(true);
             }
         }
         "prefs" => set_prefs(m["v"].clone()),
+        "adjust" => adjust(on),
+        "grab" if ADJUST.get() => grab(match arg {
+            "left" => Part::Left,
+            "right" => Part::Right,
+            "bottom" => Part::Bottom,
+            _ => Part::Body,
+        }),
+        "grab" => {}
+        "nudge" => nudge(&m),
+        // Live preview while the slider moves; saved when it is let go.
+        "cornerRadius" => {
+            st(|s| {
+                s.saved.prefs.corner_radius = m["v"].as_f64().unwrap_or(20.0);
+                s.saved.prefs.tidy();
+            });
+            show_corners();
+        }
+        "resetPlace" => {
+            let mut p = st(|s| s.saved.prefs.clone());
+            p.reset_place();
+            set_prefs(json!(p));
+        }
+        "hold" => hold(),
+        "home" => go_home(),
+        // Letting go after carrying it also counts as a click; that one is ignored.
+        "open" if CARRY.get().is_some_and(|c| c.lifted) || clock() - CARRIED.get() < 0.4 => {}
         "open" => open(None),
         "close" => {
             PINNED.set(false);
@@ -771,13 +1398,19 @@ fn on_message(m: Value) {
             let s = unsafe { SMAppService::mainAppService() };
             let r = unsafe { if on { s.registerAndReturnError() } else { s.unregisterAndReturnError() } };
             if let Err(e) = r {
-                emit("toast", &json!(format!("Login item: {}", e.localizedDescription())));
+                emit_here("toast", &json!(format!("Login item: {}", e.localizedDescription())));
             }
             emit("login", &json!(login_enabled()));
         }
         #[cfg(debug_assertions)]
         "testRipple" => {
-            ui(|u| u.layers.ripple(NSPoint::new(m["x"].as_f64().unwrap_or(500.0), m["y"].as_f64().unwrap_or(500.0)), 3.5));
+            ui(|u| u.layers.swell(NSPoint::new(m["x"].as_f64().unwrap_or(500.0), m["y"].as_f64().unwrap_or(500.0)), 6.0));
+        }
+        #[cfg(debug_assertions)]
+        "testMouse" => {
+            let at = NSPoint::new(m["x"].as_f64().unwrap_or(0.0), m["y"].as_f64().unwrap_or(0.0));
+            FAKE_MOUSE.set(m["x"].is_number().then_some((at, m["down"] == true)));
+            track();
         }
         #[cfg(debug_assertions)]
         "testClip" => {
@@ -846,8 +1479,10 @@ define_class!(
         fn drag_entered(&self, i: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
             let op = drop_op(i);
             if op != NSDragOperation::None {
-                open(Some("shelf"));
-                emit("dropping", &json!(true));
+                at_web(self, || {
+                    open(Some("shelf"));
+                    emit_here("dropping", &json!(true));
+                });
             }
             op
         }
@@ -859,7 +1494,7 @@ define_class!(
 
         #[unsafe(method(draggingExited:))]
         fn drag_exited(&self, _i: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
-            emit("dropping", &json!(false));
+            at_web(self, || emit_here("dropping", &json!(false)));
         }
 
         #[unsafe(method(prepareForDragOperation:))]
@@ -869,7 +1504,7 @@ define_class!(
 
         #[unsafe(method(performDragOperation:))]
         fn drag_perform(&self, i: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            emit("dropping", &json!(false));
+            at_web(self, || emit_here("dropping", &json!(false)));
             let paths = clip::file_paths(&i.draggingPasteboard());
             let ok = !paths.is_empty();
             shelve(paths);
@@ -880,6 +1515,12 @@ define_class!(
         fn drag_conclude(&self, _i: Option<&ProtocolObject<dyn NSDraggingInfo>>) {}
     }
 );
+
+/// Runs `f` for the dock this web view belongs to.
+fn at_web<R>(web: &WKWebView, f: impl FnOnce() -> R) -> R {
+    let id = UI.with_borrow(|u| u.iter().find(|u| std::ptr::eq::<WKWebView>(&**u.web, web)).map_or(0, |u| u.id));
+    at_dock(id, f)
+}
 
 fn drop_op(i: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
     // The shelf only remembers where a file is, so it never moves the original.
@@ -931,7 +1572,10 @@ define_class!(
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn receive(&self, _c: &WKUserContentController, m: &WKScriptMessage) {
             if let Some(v) = unsafe { m.body() }.downcast_ref::<NSString>().and_then(|s| serde_json::from_str(&s.to_string()).ok()) {
-                on_message(v);
+                let web = unsafe { m.webView() };
+                if let Some(web) = web {
+                    at_web(&web, || on_message(v));
+                }
             }
         }
     }
@@ -958,7 +1602,7 @@ fn full_rate(p: &WKPreferences) {
     }
 }
 
-fn build(mtm: MainThreadMarker) {
+fn build(mtm: MainThreadMarker, scale: f64) {
     let full = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(shape::WIN_W, shape::WIN_H));
 
     let panel: Retained<Panel> = unsafe {
@@ -996,11 +1640,11 @@ fn build(mtm: MainThreadMarker) {
     web.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
     clip.addSubview(&web);
     panel.setContentView(Some(&host));
-    let layers = shape::Layers::new(&host, &clip, NSScreen::screens(mtm).firstObject().map_or(2.0, |s| s.backingScaleFactor()));
+    let layers = shape::Layers::new(&host, &clip, scale);
 
     let drag: Retained<DragSource> = unsafe { msg_send![DragSource::alloc(mtm), init] };
-    let _ = UI.with(|u| u.set(Ui { panel: panel.clone(), web: web.clone(), layers, sound: RefCell::new(None), drag }));
-    apply_prefs();
+    UI.with_borrow_mut(|u| u.push(Rc::new(Ui { id: HERE.get(), panel: panel.clone(), web: web.clone(), layers, drag })));
+    dress(&st(|s| s.saved.prefs.clone()));
 
     unsafe { web.loadHTMLString_baseURL(&NSString::from_str(include_str!("../ui/index.html")), None) };
     layout(false);
@@ -1031,7 +1675,8 @@ fn main() {
     let next_id = saved.timers.iter().map(|t| t.id).max().unwrap_or(0);
     ST.set(Some(State { saved, clips, next_id, ring_ticks: 0 }));
 
-    build(mtm);
+    match_screens();
+    apply_prefs();
     watch_pointer();
     media::start();
     sys::start();
@@ -1054,7 +1699,13 @@ fn main() {
     #[cfg(debug_assertions)]
     std::thread::spawn(|| {
         for l in std::io::stdin().lines().map_while(Result::ok) {
-            on_main(move || eval(&l));
+            // "2: code" goes to the second dock.
+            let (n, code) = l.split_once(": ").and_then(|(n, c)| Some((n.parse::<usize>().ok()?, c.to_string()))).unwrap_or((1, l.clone()));
+            on_main(move || {
+                if let Some(d) = docks().get(n - 1) {
+                    at_dock(*d, || eval(&code));
+                }
+            });
         }
     });
 
