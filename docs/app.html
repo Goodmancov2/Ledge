@@ -107,6 +107,7 @@ body:not(.hole) .tab[aria-selected=true] span+span{display:block}
 .set .field{flex:1}
 .homeset{display:flex;flex-direction:column;gap:8px;padding:12px 16px 4px;position:relative}
 .homeset .field{width:100%}
+.hide{-webkit-text-security:disc}
 .homeset .row{display:flex;gap:8px}
 .beta{color:var(--timer)!important;font-weight:500}
 .plugin{padding-top:12px!important;padding-bottom:12px!important}
@@ -960,7 +961,7 @@ function prefs() {
     const h = G.home || {}, off = el('button', 'btn', 'Disconnect'); twice(off, () => 'Disconnect?', () => send('homeForget'));
     if (h.at) return [row('Connected', off, h.at)];
     const f = (k, hint, type) => { const i = el('input', 'field'); Object.assign(i, { placeholder: hint, ariaLabel: hint, type, spellcheck: false, autocomplete: 'off', value: homeDraft[k] || '' }); i.oninput = () => homeDraft[k] = i.value; return i; };
-    const url = f('url', 'Address, such as homeassistant.local:8123', 'text'), token = f('token', 'Long-lived access token', 'password'), b = btn(h.busy ? 'Connecting…' : 'Connect', () => {}); b.disabled = !!h.busy;
+    const url = f('url', 'Address, such as homeassistant.local:8123', 'text'), token = f('token', 'Long-lived access token', 'text'), b = btn(h.busy ? 'Connecting…' : 'Connect', () => {}); b.disabled = !!h.busy; token.classList.add('hide');
     const form = el('form', 'homeset', null, [url, el('div', 'row', null, [token, b])]);
     form.onsubmit = e => { e.preventDefault(); if (url.value.trim() && token.value.trim()) send('homeSet', { url: url.value, token: token.value }); };
     return [form, el('p', 'ask', h.error || 'Make a token in Home Assistant: open your profile, then Security. It is kept in this Mac’s Keychain.')];

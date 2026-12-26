@@ -1630,7 +1630,13 @@ define_class!(
         #[unsafe(method(performKeyEquivalent:))]
         fn key_equivalent(&self, e: &NSEvent) -> bool {
             let done: bool = unsafe { msg_send![super(self), performKeyEquivalent: e] };
-            done || edit_key(e).is_some_and(|what| self.firstResponder().is_some_and(|r| unsafe { r.tryToPerform_with(what, None) }))
+            let what = if done { None } else { edit_key(e) };
+            // Some pages' Copy buttons leave nothing behind. Say so, or pasting just looks broken.
+            if what == Some(sel!(paste:)) && NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString }).is_none_or(|s| s.length() == 0) {
+                let id = UI.with_borrow(|u| u.iter().find(|u| std::ptr::eq::<NSPanel>(&**u.panel, &**self)).map_or(0, |u| u.id));
+                at_dock(id, || emit_here("toast", &json!("There is no text to paste. Copy it again")));
+            }
+            done || what.is_some_and(|what| self.firstResponder().is_some_and(|r| unsafe { r.tryToPerform_with(what, None) }))
         }
 
         // Allow sitting over the menu bar.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.3
+
+- Ledge says so when there is no text on the clipboard to paste
+- The Home Assistant token box still hides what is in it, but macOS no longer treats it as a password
+
 ## 0.9.2
 
 - LUTs for Affinity finds the right field in the file chooser. It is still a beta
