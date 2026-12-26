@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- Settings has two pages with a switch at the top: Settings and Plugins
+- The plugins page finds what is available by itself
+
 ## 0.5.0
 
 - Plugins: extra tabs you add in Settings. Official, signed ones only, starting with Weather

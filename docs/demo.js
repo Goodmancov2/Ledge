@@ -219,6 +219,7 @@ window.fromLedge = m => {
     case 'eventHide': gone.push(m.v); emit('events', events()); break;
     case 'eventsUnhide': gone = []; emit('events', events()); break;
     case 'awake': awake = on; break;
+    case 'plugList': emit('plugins', { have: [], looked: true, busy: '', error: '', offers: [{ id: 'weather', name: 'Weather', version: '1.0.0', about: 'Now, the next hours and the week ahead', hosts: ['api.open-meteo.com', 'geocoding-api.open-meteo.com'], links: [] }] }); break;
     case 'login': only(); emit('login', false); break;
     case 'updateLook': emit('update', { state: 'looking', here: VERSION }); setTimeout(() => emit('update', { state: 'current', here: VERSION }), 700); break;
     case 'key': case 'volume': case 'mute': case 'plugHide': case 'plugShow': break;

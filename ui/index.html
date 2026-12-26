@@ -91,6 +91,8 @@ body:not(.hole) .tab[aria-selected=true] span+span{display:block}
 .notes{padding:0 16px 12px;font-size:12px;line-height:18px;color:var(--t2);white-space:pre-line;user-select:text;-webkit-user-select:text}
 #gear{position:relative}#gear.news::after{content:'';position:absolute;right:6px;top:6px;width:6px;height:6px;border-radius:3px;background:var(--t1)}
 .btn:disabled{color:var(--t2);background:none}
+.said{text-align:center;color:var(--t2);font-size:13px;padding:0 24px}
+.said:empty{display:none}
 .btn.sure{background:var(--stop);color:#000}
 .scroll{overflow:hidden auto;overscroll-behavior:contain}
 .scroll::-webkit-scrollbar{width:8px}
@@ -229,7 +231,9 @@ input[type=range]:active::-webkit-slider-thumb{scale:1.18}
 .group input[type=range]::-webkit-slider-thumb{box-shadow:0 0 0 2px #1c1c1e}
 
 /* settings */
-#prefs{flex-direction:column;gap:20px;margin:0 -8px -16px;padding:8px 8px 16px}
+#prefs{flex-direction:column;margin-bottom:-16px}
+#pane{width:264px;align-self:center;margin-bottom:4px}
+#prefsList{flex:1;min-height:0;display:flex;flex-direction:column;gap:20px;margin:0 -8px;padding:8px 8px 16px}
 .group{border-radius:24px;overflow:hidden;background:#1c1c1e;flex:none}
 .set{display:flex;align-items:center;gap:12px;min-height:44px;padding:4px 16px;position:relative}
 .set+.set:before{content:"";position:absolute;top:0;left:16px;right:0;height:1px;background:var(--line)}
@@ -349,7 +353,7 @@ input[type=range]:active::-webkit-slider-thumb{scale:1.18}
     </div>
   </section>
 
-  <section class="view scroll" id="prefs"></section>
+  <section class="view" id="prefs"><div class="seg" id="pane" role="group" aria-label="Settings pages"></div><div id="prefsList" class="scroll"></div></section>
   <div id="dropzone">Drop to hold</div>
   <div id="toast" role="status"></div>
 </div>
@@ -500,7 +504,7 @@ function plugins(v) {
   prefs();
 }
 // The parts of each view, in the order they arrive.
-const PARTS = { now: '#artB,#hasTrack h1,#hasTrack p,#seekRow,#ctl .ib,.sg,.empty', shelf: '.file,.empty,.foot>*', clips: '.bar>*,.clip,.empty,#peek', time: '.tm,.empty,.make>*', sys: '.tile,.stat>*', prefs: '.group' };
+const PARTS = { now: '#artB,#hasTrack h1,#hasTrack p,#seekRow,#ctl .ib,.sg,.empty', shelf: '.file,.empty,.foot>*', clips: '.bar>*,.clip,.empty,#peek', time: '.tm,.empty,.make>*', sys: '.tile,.stat>*', prefs: '#pane,.group,.said' };
 function arrive(id, x, y, skip) {
   [...$(id).querySelectorAll(PARTS[id] || 'none')].filter(e => e.offsetWidth && e !== skip).slice(0, 14)
     .forEach((e, i) => play(e, [{ opacity: 0, transform: `translate(${x}px,${y}px) scale(.96)` }, { opacity: 1, transform: 'none' }], SOFT.ms, i * 16));
@@ -790,8 +794,16 @@ $('vol').oninput = () => { paint($('vol')); clearTimeout(volT); volT = setTimeou
 
 // ---- settings
 const setPref = (k, v) => { S.prefs = { ...S.prefs, [k]: v }; send('prefs', { v: S.prefs }); if (k === 'scale') fit(); };
+// The list of plugins is only fetched when this page is opened.
+let pane = 'settings';
+segment($('pane'), [['settings', 'Settings'], ['plugins', 'Plugins']], () => pane, v => {
+  if (v === pane) return;
+  const dir = v === 'plugins' ? 1 : -1; pane = v; $('prefsList').scrollTop = 0; prefs(); $('prefsList').scrollTop = 0;
+  if (v === 'plugins' && !S.plugins.looked && !S.plugins.busy) send('plugList');
+  [...$('prefsList').children].slice(0, 6).forEach((e, i) => play(e, [{ opacity: 0, transform: `translateX(${26 * dir}px)` }, { opacity: 1, transform: 'none' }], SOFT.ms, i * 16));
+});
 function prefs() {
-  const P = S.prefs, at = $('prefs').scrollTop;
+  const P = S.prefs, at = $('prefsList').scrollTop, list = $('prefsList');
   const set = (name, ctl, note) => el('label', 'set', null, [el('span', '', name, [note ? el('small', '', note) : null]), ctl]);
   const sw = (on, fn, name) => { const i = el('input', 'sw'); i.type = 'checkbox'; i.checked = on; i.ariaLabel = name; i.onchange = () => fn(i.checked); return i; };
   const flag = (k, name, note) => set(name, sw(P[k], v => setPref(k, v), name), note);
@@ -812,12 +824,19 @@ function prefs() {
   const news = U.version ? 'Ledge ' + U.version + ' is ready' : 'Ledge ' + (U.here || ''), said = U.state === 'failed' ? U.error : U.version ? 'You have ' + U.here : U.state === 'current' ? 'Up to date' : null;
   const upd = el('div', 'group', null, [set(news, ub, said), U.version && U.notes ? el('div', 'notes', U.notes.replace(/^- /gm, '• ')) : null, U.version ? null : flag('updates', 'Check for updates daily', 'Asks GitHub. Nothing installs until you say so')]);
   const G = S.plugins, uses = p => p.hosts.length ? 'Can contact ' + p.hosts.join(' and ') : 'No internet access';
-  const shopB = btn(G.busy === 'list' ? 'Looking…' : 'Browse', () => send('plugList')); shopB.disabled = !!G.busy;
-  const plugs = el('div', 'group', null, [
-    ...G.have.map(p => { const rm = el('button', 'btn', 'Remove'); twice(rm, () => 'Remove with its data?', () => send('plugDel', { v: p.id })); return row(p.name, rm, uses(p)); }),
-    ...G.offers.map(p => { const old = G.have.some(h => h.id === p.id), b = btn(G.busy === p.id ? 'Getting it…' : old ? 'Update' : 'Get', () => send('plugGet', { v: p.id })); b.disabled = !!G.busy; return row(old ? p.name + ' ' + p.version : p.name, b, (p.about ? p.about + '. ' : '') + uses(p)); }),
-    row('Plugins', shopB, G.error || (G.looked && !G.offers.length ? 'You have them all' : 'Official ones only, from GitHub'))]);
-  $('prefs').replaceChildren(...[
+  const mine = G.have.map(p => { const rm = el('button', 'btn', 'Remove'); twice(rm, () => 'Remove with its data?', () => send('plugDel', { v: p.id })); return row(p.name, rm, uses(p)); });
+  const more = G.offers.map(p => { const old = G.have.some(h => h.id === p.id), b = btn(G.busy === p.id ? 'Getting it…' : old ? 'Update' : 'Get', () => send('plugGet', { v: p.id })); b.disabled = !!G.busy; return row(old ? p.name + ' ' + p.version : p.name, b, (p.about ? p.about + '. ' : '') + uses(p)); });
+  if (pane === 'plugins') {
+    const again = btn('Try again', () => send('plugList'));
+    list.replaceChildren(...[
+      mine.length ? el('div', 'group', null, mine) : null,
+      more.length ? el('div', 'group', null, more) : null,
+      G.error ? el('div', 'group', null, [row('That didn’t work', again, G.error)]) : null,
+      el('p', 'said', G.busy === 'list' ? 'Looking for plugins…' : G.looked && !more.length ? 'You have every plugin there is' : G.error ? '' : 'Official plugins only. They can’t see your clipboard, files or calendar.')].filter(Boolean));
+    list.scrollTop = at;
+    return;
+  }
+  list.replaceChildren(...[
     U.version ? upd : null,
     el('div', 'group', null, [
       row('Shape', seg('shape', [['notch', 'Notch'], ['pill', 'Pill']])),
@@ -856,8 +875,8 @@ function prefs() {
       set('Open at login', sw(S.login, v => send('login', { v }), 'Open at login')),
       row('Keyboard shortcut', el('span', 'v', '⌃⌥D')),
       row('Ledge', quit)]),
-    plugs, U.version ? null : upd].filter(Boolean));
-  $('prefs').scrollTop = at;
+    U.version ? null : upd].filter(Boolean));
+  list.scrollTop = at;
 }
 
 // ---- keyboard
