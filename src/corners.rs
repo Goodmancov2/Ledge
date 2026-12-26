@@ -17,6 +17,53 @@ thread_local! {
     static SHOWN: RefCell<(Vec<NSRect>, f64)> = const { RefCell::new((Vec::new(), 0.0)) };
 }
 
+/// A Space of our own that is always showing, above the desktops. macOS hides what belongs to a desktop
+/// for a moment while an app enters or leaves full screen. There is no public way to do this, so
+/// each call is looked up first, and without them the corners just blink as they used to.
+fn keep_up(windows: &[Retained<NSWindow>]) {
+    use std::ffi::{CStr, c_char, c_int, c_void};
+    unsafe extern "C" {
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    struct Calls {
+        me: c_int,
+        space: u64,
+        add: unsafe extern "C" fn(c_int, *const NSArray<NSNumber>, *const NSArray<NSNumber>),
+    }
+    thread_local! {
+        static CALLS: Option<Calls> = unsafe {
+            let lib = dlopen(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight".as_ptr(), 1);
+            let find = |n: &CStr| (!lib.is_null()).then(|| dlsym(lib, n.as_ptr())).filter(|p| !p.is_null());
+            (|| {
+                let main: unsafe extern "C" fn() -> c_int = std::mem::transmute(find(c"SLSMainConnectionID")?);
+                let create: unsafe extern "C" fn(c_int, c_int, *const c_void) -> u64 = std::mem::transmute(find(c"SLSSpaceCreate")?);
+                let level: unsafe extern "C" fn(c_int, u64, c_int) -> c_int = std::mem::transmute(find(c"SLSSpaceSetAbsoluteLevel")?);
+                let show: unsafe extern "C" fn(c_int, *const NSArray<NSNumber>) = std::mem::transmute(find(c"SLSShowSpaces")?);
+                let add = std::mem::transmute::<*mut c_void, unsafe extern "C" fn(c_int, *const NSArray<NSNumber>, *const NSArray<NSNumber>)>(find(c"SLSAddWindowsToSpaces")?);
+                let me = main();
+                let space = create(me, 1, std::ptr::null());
+                if space == 0 {
+                    return None;
+                }
+                // Under the lock screen (300). The very highest levels are drawn below the moving window.
+                level(me, space, 100);
+                show(me, &*NSArray::from_retained_slice(&[NSNumber::new_u64(space)]));
+                Some(Calls { me, space, add })
+            })()
+        };
+    }
+    if windows.is_empty() {
+        return;
+    }
+    CALLS.with(|c| {
+        if let Some(c) = c {
+            let ids: Vec<_> = windows.iter().map(|w| NSNumber::new_u32(w.windowNumber() as u32)).collect();
+            unsafe { (c.add)(c.me, &*NSArray::from_retained_slice(&ids), &*NSArray::from_retained_slice(&[NSNumber::new_u64(c.space)])) };
+        }
+    });
+}
+
 /// Points of the piece to paint in an `r` by `r` box, for the corner at (right, top).
 fn piece(r: f64, right: bool, top: bool) -> Vec<(f64, f64)> {
     let mut pts = vec![(0.0, r)];
@@ -69,6 +116,7 @@ pub fn update(radius: f64) {
         unsafe { root.setSublayers(Some(&NSArray::from_slice(&[&**layer]))) };
         w.orderFrontRegardless();
     }
+    keep_up(&wins);
     WINDOWS.set(wins);
 }
 

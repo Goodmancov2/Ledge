@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1
+
+- Rounded screen corners stay in place while an app enters or leaves full screen
+
 ## 0.6.0
 
 - Security section in Settings, where you can allow plugins from other GitHub repositories. It is off until you confirm
