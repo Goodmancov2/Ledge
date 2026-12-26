@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.4
+
+- The plugin for the app you are in comes second, after Home, with its icon in black on that app's colour. It works for Ableton Live, Obsidian, Claude, DaVinci Resolve and Affinity, once their plugin is added
+- A dot next to Minimise hides the dock in the edge of the screen. Move the pointer to the top there and it swells and pops back out. Timers and Control-Option-D bring it back too
+
 ## 0.9.3
 
 - Ledge says so when there is no text on the clipboard to paste

@@ -54,6 +54,7 @@ You need an Apple silicon Mac with macOS 14 or later.
 
 - **Open it:** move the pointer to the notch, or press Control-Option-D.
 - **Close it:** move away, press Esc, or click **–**. The pin keeps it open.
+- **Hide it:** click the dot next to **–**. Move the pointer to the top of the screen there to bring it back.
 - **Move it for now:** hold the notch until it pulses, then drag it. It goes home when you stop using it.
 - **Move or resize it for good:** choose Settings > Home position and size > Adjust.
 - **Use more screens:** turn on each one in Settings.

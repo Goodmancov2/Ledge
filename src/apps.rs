@@ -41,6 +41,14 @@ fn running(app: &str) -> Option<i32> {
     bundles(app).iter().find_map(|b| ableton::pid_of(b))
 }
 
+/// Which of these apps the user is in, if any.
+pub fn front() -> Option<&'static str> {
+    let id = NSWorkspace::sharedWorkspace().frontmostApplication()?.bundleIdentifier()?.to_string();
+    #[cfg(debug_assertions)]
+    let id = std::env::var("LEDGE_FRONT").ok().and_then(|f| std::fs::read_to_string(f).ok()).map_or(id, |s| s.trim().to_string());
+    APPS.into_iter().find(|a| bundles(a).contains(&id.as_str()))
+}
+
 fn open(what: &str) {
     crate::sys::run(Command::new("/usr/bin/open").arg("--").arg(what));
 }

@@ -281,6 +281,14 @@ thread_local! {
     /// Flying home: a notch stays a pill until it arrives.
     static LANDING: Per<bool> = const { Per::new(false) };
     static UNUSED: Per<f64> = const { Per::new(0.0) };
+    /// Set while the dock is hidden in the screen's edge.
+    static TUCK: Per<Option<Tuck>> = const { Per::new(None) };
+    /// Where the hidden dock is: its middle from the middle of the window and on the screen, and its width.
+    static TUCK_AT: Per<(f64, f64, f64)> = const { Per::new((0.0, 0.0, FAKE_NOTCH)) };
+    /// When the dock last came back out of the edge.
+    static BACK: Per<f64> = const { Per::new(-10.0) };
+    /// The app in front that a dock was last told about.
+    static FRONT: Per<Option<&'static str>> = const { Per::new(None) };
     /// Stand-in pointer for tests: position and whether the button is down.
     static FAKE_MOUSE: Cell<Option<(NSPoint, bool)>> = const { Cell::new(None) };
     static OPEN_SIZE: Per<(f64, f64)> = const { Per::new((620.0, 200.0)) };
@@ -438,6 +446,7 @@ fn match_screens() {
                 ADJUST.set(false);
                 GLIDE.set(None);
                 INSIDE.set(false);
+                TUCK.set(None);
             });
             let gone = UI.with_borrow_mut(|u| u.iter().position(|u| u.id == id).map(|i| u.remove(i)));
             if let Some(u) = gone {
@@ -515,7 +524,15 @@ fn layout(animate: bool) {
         gap,
         radius: if open { 34.0 } else if notch { (ch / 3.0).clamp(8.0, 18.0) } else { ch / 2.0 },
         off: at - win_at,
+        bump: (0.0, 0.0),
     };
+    let tucked = TUCK.get().filter(|_| !open);
+    if tucked.is_some() {
+        TUCK_AT.set((at - win_at, at, cw));
+    }
+    let shown = tucked.map_or(s, |t| t.shape());
+    // Back out of the edge with a bounce.
+    let pace = if tucked.is_some() { Some(TUCK_IN) } else if clock() - BACK.get() < 0.1 { Some((15.0, 0.58)) } else { None };
     let win = NSRect::new(
         NSPoint::new((win_at - shape::WIN_W / 2.0).round(), f.origin.y + f.size.height - shape::WIN_H + shape::OVER - sunk),
         NSSize::new(shape::WIN_W, shape::WIN_H),
@@ -534,11 +551,11 @@ fn layout(animate: bool) {
     });
     move_window(win, animate && !calm());
     ui(|u| {
-        u.layers.morph(s, open, animate, calm());
+        u.layers.morph(shown, open, animate, calm(), pace);
         u.layers.tray(adjust.then_some((tray_at, tray_top)), calm());
     });
     emit_here("geom", &json!({
-        "open": open, "shape": prefs.shape, "bar": ch, "head": if notch { bar } else { 30.0 }, "top": shape::OVER + gap, "closedW": cw, "notch": notch,
+        "open": open, "tucked": tucked.is_some(), "shape": prefs.shape, "bar": ch, "head": if notch { bar } else { 30.0 }, "top": shape::OVER + gap, "closedW": cw, "notch": notch,
         "mx": closed_at - win_at, "ox": open_at - win_at, "x": closed_at - middle, "gap": gap, "away": elsewhere.is_some(),
         "adjust": adjust, "held": GRAB.get().is_some(), "tx": tray_at, "ty": tray_top,
         "hole": if notch { real_notch } else { 0.0 },
@@ -687,6 +704,120 @@ fn go_home() {
     settle();
 }
 
+// ---------- hiding in the screen's edge ----------
+
+/// The dock while hidden. It takes no clicks, and only a pointer near its place makes it stir.
+#[derive(Clone, Copy)]
+struct Tuck {
+    since: f64,
+    /// The pointer has been away since it was hidden, so its return means something.
+    armed: bool,
+    /// Since when the pointer has been at the very edge.
+    touched: Option<f64>,
+    /// What shows: a strip this high, and a bump under the pointer.
+    strip: f64,
+    bump: (f64, f64),
+    moved: f64,
+}
+
+/// Springs for sliding in, following the pointer, and swelling before it pops out.
+const TUCK_IN: (f64, f64) = (13.0, 0.95);
+const TUCK_STIR: (f64, f64) = (16.0, 0.9);
+const TUCK_SWELL: (f64, f64) = (6.0, 0.95);
+/// How near the top the pointer has to be before anything shows.
+const NEAR: f64 = 44.0;
+/// How long it swells under a pointer at the edge, in milliseconds.
+const DWELL: u64 = 520;
+
+impl Tuck {
+    fn shape(&self) -> shape::Shape {
+        let (off, _, w) = TUCK_AT.get();
+        shape::Shape { notch: true, w, h: self.strip, gap: 0.0, radius: self.strip / 2.0, off, bump: (self.bump.0, off + self.bump.1) }
+    }
+
+    fn show(self, pace: (f64, f64)) {
+        TUCK.set(Some(self));
+        ui(|u| u.layers.morph(self.shape(), false, true, calm(), Some(pace)));
+    }
+}
+
+/// Slides into the screen's edge. A strip stays for a moment to show where it went, then goes too.
+fn tuck() {
+    if ADJUST.get() {
+        return;
+    }
+    let since = clock();
+    ELSEWHERE.set(None);
+    CARRY.set(None);
+    LANDING.set(false);
+    PINNED.set(false);
+    INSIDE.set(false);
+    ui(|u| u.panel.setIgnoresMouseEvents(true));
+    TUCK.set(Some(Tuck { since, armed: false, touched: None, strip: 5.0, bump: (0.0, 0.0), moved: since }));
+    if OPEN.get() { close() } else { layout(true) }
+    let step = move |ms: u64, strip: f64, bump: f64, pace: (f64, f64)| {
+        later(ms, move || {
+            // Only if nothing else has happened to it.
+            if let Some(t) = TUCK.get().filter(|t| t.since == since && t.moved == since) {
+                Tuck { strip, bump: (bump, 0.0), ..t }.show(pace);
+            }
+        });
+    };
+    if !calm() {
+        step(700, 4.0, 5.0, (9.0, 0.9));
+    }
+    step(1300, 0.0, 0.0, (7.0, 0.98));
+}
+
+/// Follows the pointer while hidden: nearer makes it show more, and staying at the edge brings it back.
+fn stir(mut t: Tuck) {
+    let ((_, middle, w), (f, ..), p, now) = (TUCK_AT.get(), screen(), mouse(), clock());
+    let depth = f.origin.y + f.size.height - p.y;
+    let near = (p.x - middle).abs() < w / 2.0 + 20.0 && (-2.0..NEAR).contains(&depth);
+    if !near {
+        if !t.armed || t.bump.0 > 0.0 && t.moved != t.since {
+            t.armed = true;
+            t.touched = None;
+            if t.moved != t.since {
+                (t.strip, t.bump.0) = (0.0, 0.0);
+                return t.show((9.0, 0.95));
+            }
+            TUCK.set(Some(t));
+        }
+        return;
+    }
+    if !t.armed {
+        return;
+    }
+    let at = (p.x - middle).clamp(-w * 0.3, w * 0.3);
+    let edge = depth <= if t.touched.is_some() { 12.0 } else { 4.0 };
+    let (strip, bump) = if edge { (3.0, 14.0) } else { (0.0, 1.0 + 5.0 * (1.0 - depth / NEAR)) };
+    let begins = edge && t.touched.is_none();
+    let same = (strip - t.strip).abs() < 0.3 && (bump - t.bump.0).abs() < 0.4 && (at - t.bump.1).abs() < 5.0;
+    if !begins && edge == t.touched.is_some() && (same || now - t.moved < 0.014) {
+        return;
+    }
+    t.touched = if edge { t.touched.or(Some(now)) } else { None };
+    (t.strip, t.bump, t.moved) = (strip, (bump, at), now);
+    t.show(if edge { TUCK_SWELL } else { TUCK_STIR });
+    if begins {
+        later(DWELL, move || {
+            if TUCK.get().is_some_and(|t| t.touched == Some(now)) {
+                untuck();
+            }
+        });
+    }
+}
+
+/// Pops back out as the ordinary closed dock.
+fn untuck() {
+    if TUCK.replace(None).is_some() {
+        BACK.set(clock());
+        haptic();
+        layout(true);
+    }
+}
+
 // ---------- adjust mode: move and resize the closed dock directly ----------
 
 fn adjust(on: bool) {
@@ -695,6 +826,7 @@ fn adjust(on: bool) {
     }
     GRAB.set(None);
     if on {
+        TUCK.set(None);
         ELSEWHERE.set(None);
         CARRY.set(None);
         PINNED.set(false);
@@ -892,6 +1024,9 @@ fn pointer_inside() -> bool {
 /// The window is much larger than the shape, so it only accepts the mouse while the
 /// pointer is over the shape. Everywhere else, clicks go to the app below.
 fn track() {
+    if let Some(t) = TUCK.get().filter(|_| !OPEN.get()) {
+        return stir(t);
+    }
     let inside = pointer_inside() || GRAB.get().is_some() || CARRY.get().is_some_and(|c| c.lifted);
     if INSIDE.get() && !inside {
         LEFT.set(Some(std::time::Instant::now()));
@@ -908,9 +1043,9 @@ fn track() {
         }
     });
     if inside && !OPEN.get() && !ADJUST.get() && st(|s| s.saved.prefs.open_on != "click") && !button_down() {
-        // A short dwell, so passing over the menu bar doesn't open it.
-        later(140, || {
-            if pointer_inside() && !ADJUST.get() && !button_down() && CARRY.get().is_none() {
+        // A short dwell, so passing over the menu bar doesn't open it. Longer when it has only just come back.
+        later(if clock() - BACK.get() < 0.5 { 800 } else { 140 }, || {
+            if TUCK.get().is_none() && pointer_inside() && !ADJUST.get() && !button_down() && CARRY.get().is_none() {
                 open(None)
             }
         });
@@ -974,6 +1109,8 @@ fn open(tab: Option<&str>) {
     if OPEN.replace(true) {
         return;
     }
+    TUCK.set(None);
+    tell_front();
     note_open();
     layout(true);
     // Keep the main thread free until the shape has settled.
@@ -982,6 +1119,14 @@ fn open(tab: Option<&str>) {
         sys::send_volume();
         sys::send_events();
     });
+}
+
+/// Tells the dock which app is in front, so that app's plugin can come forward. Only while it is open.
+fn tell_front() {
+    let now = apps::front();
+    if FRONT.replace(now) != now {
+        emit_here("front", &json!(now));
+    }
 }
 
 fn close() {
@@ -1302,6 +1447,7 @@ fn tend() {
     }
 
     if OPEN.get() {
+        tell_front();
         let keyed = ui(|u| u.panel.isKeyWindow()).unwrap_or(false);
         if pointer_inside() || CARRY.get().is_some() || STICKY.get() || PINNED.get() || keyed {
             AWAY.set(0);
@@ -1407,6 +1553,7 @@ fn on_message(m: Value) {
         }
         "hold" => hold(),
         "home" => go_home(),
+        "tuck" => tuck(),
         // Letting go after carrying it also counts as a click; that one is ignored.
         "open" if CARRY.get().is_some_and(|c| c.lifted) || clock() - CARRIED.get() < 0.4 => {}
         "open" => open(None),

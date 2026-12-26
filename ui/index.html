@@ -43,6 +43,7 @@ button,input,select{font:inherit;color:inherit;background:none;border:0;outline:
 .playing .bars i{animation:bar .8s ease-in-out infinite alternate}
 .bars i:nth-child(2){animation-delay:-.3s!important}.bars i:nth-child(3){animation-delay:-.55s!important}.bars i:nth-child(4){animation-delay:-.15s!important}
 @keyframes bar{to{transform:scaleY(1)}}
+body.tucked #mini{opacity:0;transition:opacity .12s}
 body.open #mini{opacity:0;filter:blur(6px);pointer-events:none;transition:opacity .1s,filter .1s}
 
 /* open */
@@ -79,6 +80,11 @@ header>.tabs{flex:0 1 auto;min-width:0;overflow:auto hidden;scrollbar-width:none
 .tab:hover{background:none}
 .tab{position:relative;z-index:1;width:auto;min-width:32px;padding:0 8px;border-radius:16px;display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500}
 .tab span+span{display:none}
+/* The plugin for the app you are in: its icon in black on that app's colour. */
+.tab.near::before{content:"";position:absolute;z-index:-1;left:4px;top:3px;width:26px;height:26px;border-radius:8px;background:var(--c)}
+.tab.near .i{color:#000}
+.tab.near{gap:12px}
+.i.i-dot{width:8px;height:8px}
 body:not(.hole) .tab[aria-selected=true] span+span{display:block}
 .view{flex:1;min-height:0;display:none;padding-top:8px}
 .view.on{display:flex}
@@ -514,18 +520,31 @@ const pinB = ib('pin', 'Keep open', () => { const on = pinB.getAttribute('aria-p
 const gearB = ib('gear', 'Settings', () => tab(S.tab === 'prefs' ? 'now' : 'prefs'));
 const homeB = ib('dockup', 'Send home', () => send('home')); homeB.hidden = true;
 const minB = ib('minus', 'Minimise', () => closeDock());
-$('tools').append(homeB, minB, pinB, gearB);
+const hideB = ib('dot', 'Hide', () => { setPin(false); send('tuck'); });
+$('tools').append(homeB, minB, hideB, pinB, gearB);
 function setPin(on) { press(pinB, on); pinB.firstChild.className = 'i i-' + (on ? 'pinned' : 'pin'); }
 setPin(false);
 function closeDock() { setPin(false); send('close'); }
-const ORDER = () => [...TABS.map(t => t[0]), 'prefs'];
+// The plugin for the app in front comes second, after Home. The others keep their order.
+const APPS = { ableton: '#ffd60a', obsidian: '#a78bfa', resolve: '#ff9f6b', affinity: '#a3e635', claude: '#e58a6a' };
+const near = () => { const p = S.front && S.plugins.have.find(p => p.app === S.front && !p.misfit); return p && 'p-' + p.key; };
+const row = () => { const s = TABS.find(t => t[0] === near()); return s ? [TABS[0], s, ...TABS.slice(1).filter(t => t !== s)] : TABS; };
+function line() {
+  const ids = row().map(t => t[0]), now = [...$('tabs').querySelectorAll('.tab')], n = near();
+  for (const [t] of TABS) { const b = tabB(t), on = t === n; b.classList.toggle('near', on); if (on) b.style.setProperty('--c', APPS[S.front]); }
+  if (!ids.some((t, i) => now[i] !== tabB(t))) return false;
+  const was = ids.map(t => tabB(t).offsetLeft); $('tabs').append(...ids.map(tabB));
+  if (S.open) ids.forEach((t, i) => { const d = was[i] - tabB(t).offsetLeft; if (d) play(tabB(t), [{ transform: `translateX(${d}px)` }, { transform: 'none' }], 420); });
+  return true;
+}
+const ORDER = () => [...row().map(t => t[0]), 'prefs'];
 const tabBlob = el('div', 'blob'); $('tabs').prepend(tabBlob);
 const tabB = id => $('tab-' + id);
 $('tabs').place = move => { const b = TABS.some(t => t[0] === S.tab) && tabB(S.tab); tabBlob.style.opacity = b ? 1 : 0; tabBlob.style.transition = 'opacity .2s'; if (b) flow(tabBlob, box(b), move); };
 resized.observe($('tabs'));
 // The row scrolls sideways when there are more tabs than room, and fades where it goes on.
 // Measured from the last tab, because the moving highlight and icons make the row look wider for a moment.
-const room = () => { const t = $('tabs'), b = tabB(TABS.at(-1)[0]); return Math.max(0, b.offsetLeft + b.offsetWidth - t.clientWidth); };
+const room = () => { const t = $('tabs'), b = tabB(row().at(-1)[0]); return Math.max(0, b.offsetLeft + b.offsetWidth - t.clientWidth); };
 const edges = () => { const t = $('tabs'), max = room(); t.style.setProperty('--l', t.scrollLeft > 1 ? '24px' : '0px'); t.style.setProperty('--r', t.scrollLeft < max - 1 ? '24px' : '0px'); };
 $('tabs').addEventListener('scroll', edges, { passive: true }); new ResizeObserver(edges).observe($('tabs'));
 $('tabs').addEventListener('wheel', e => { const t = $('tabs'); if (t.scrollWidth > t.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); t.scrollLeft += e.deltaY; } cancelAnimationFrame(sliding); }, { passive: false });
@@ -567,8 +586,7 @@ function plugins(v) {
       const s = el('section', 'view'); s.id = t[0]; if (p.repo) s.append(el('p', 'warn cut', `Unverified, from ${p.repo}. Don’t type passwords here.`)); $('main').append(s);
     }
     for (const id of old) { tabB(id).remove(); $(id).remove(); }
-    const row = [...$('tabs').querySelectorAll('.tab')];
-    if (TABS.some(([id], i) => row[i] !== tabB(id))) $('tabs').append(...TABS.map(([id]) => tabB(id)));
+    line();
     if (S.tab.startsWith('p-') && !plugOf(S.tab)) tab('now'); else { $('tabs').place(false); edges(); if (plugOf(S.tab)) fit(); }
   }
   if (!same) { sugKey = ''; if (S.tab === 'now') now(); }
@@ -1059,7 +1077,7 @@ addEventListener('keydown', e => {
     if (e.key === 'Enter' && shown[S.sel]) { copy(shown[S.sel]); return closeDock(); }
   }
   if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (+e.key >= 1 && +e.key <= TABS.length) tab(TABS[e.key - 1][0]);
+  if (+e.key >= 1 && +e.key <= TABS.length) tab(row()[e.key - 1][0]);
   if (e.key === '/') { e.preventDefault(); tab('clips'); $('q').focus(); }
   if (S.tab === 'now' && hasMusic() && S.media.duration && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); skip(e.key === 'ArrowLeft' ? -10 : 10); }
   if (e.key === ' ' && S.tab === 'now' && S.media.title && !e.target.matches('button')) { e.preventDefault(); playPause(); }
@@ -1085,7 +1103,7 @@ const ON = {
     st.setProperty('--mk', S.mk);
     c.toggle('adjust', v.adjust); c.toggle('held', v.held); c.toggle('slim', v.closedW - 2 * S.side < 56);
     if (v.adjust) $('tInfo').textContent = `${Math.round(v.closedW)} × ${Math.round(v.bar)}, ` + (v.x ? `${Math.abs(Math.round(v.x))} ${v.x < 0 ? 'left' : 'right'}` : 'centred') + (v.shape === 'pill' ? `, ${Math.round(v.gap)} down` : '');
-    c.toggle('hole', v.hole > 0);
+    c.toggle('hole', v.hole > 0); c.toggle('tucked', !!v.tucked);
     if (homeB.hidden === v.away) { homeB.hidden = !v.away; if (v.away) play(homeB, [{ opacity: 0, transform: 'scale(.4)' }, { opacity: 1, transform: 'none' }]); }
     if (!was && v.open) { send('live'); if (S.tab === 'clips') clips(); if (S.tab === 'now') now(); fit(); }
     c.toggle('open', v.open);
@@ -1100,6 +1118,7 @@ const ON = {
     }
   },
   tab, toast, plugins,
+  front(v) { S.front = v; if (line()) { $('tabs').place(S.open); if (!S.open) $('tabs').scrollLeft = 0; edges(); } },
   plugHeight({ key, v }) { const t = TABS.find(t => t[0] === 'p-' + key), p = plugOf('p-' + key); if (t && p) { t[3] = v + (p.repo ? NOTICE : 0); if (S.tab === t[0]) fit(); } },
   connect() { pane = 'plugins'; $('pane').sync?.(); tab('prefs'); prefs(); document.querySelector('.homeset input')?.scrollIntoView({ block: 'center' }); },
   prefs(v) {

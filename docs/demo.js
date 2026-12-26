@@ -12,14 +12,15 @@ let fit = [NOTCH, 60], size = [620, 204], area = { x: 0, y: 0, w: 0, h: 0 };
 const emit = (k, v) => ready && frame.contentWindow.ledge.on(k, v);
 
 // ---- springs and outline, as in src/shape.rs
-const KEYS = ['w', 'h', 'gap', 'r', 'open', 'pill', 'off', 'x', 'y', 'tray'];
+const KEYS = ['w', 'h', 'gap', 'r', 'open', 'pill', 'off', 'x', 'y', 'tray', 'bump', 'at'];
 let from = {}, speed = {}, to = {}, t0 = 0, omega = 20, zeta = .9, swells = [], running = false;
 function at(t) {
   const d = zeta * omega, wd = omega * Math.sqrt(1 - zeta * zeta), s = Math.max(0, t - t0), e = Math.exp(-d * s), sn = Math.sin(wd * s), cs = Math.cos(wd * s), v = {}, dv = {};
   for (const k of KEYS) { const a = from[k] - to[k], b = (speed[k] + d * a) / wd; v[k] = to[k] + e * (a * cs + b * sn); dv[k] = e * ((b * wd - d * a) * cs - (a * wd + d * b) * sn); }
   return [v, dv];
 }
-function morph(next, animate) {
+function morph(next, animate, pace) {
+  next = { bump: 0, at: 0, ...next };
   const t = now();
   if (!animate && KEYS.every(k => k === 'x' || k === 'y' || to[k] === next[k])) {
     // Only its place changed: let any other movement finish.
@@ -27,16 +28,16 @@ function morph(next, animate) {
     for (const k of ['x', 'y']) { from[k] = next[k]; speed[k] = 0; }
   } else {
     [from, speed] = animate && 'w' in to ? at(t) : [next, Object.fromEntries(KEYS.map(k => [k, 0]))];
-    [omega, zeta] = calm ? [70, .99] : Math.abs(from.pill - next.pill) > .02 ? [14, .68] : next.open ? [19, .86] : [22, .92];
+    [omega, zeta] = calm ? [70, .99] : pace ? pace : Math.abs(from.pill - next.pill) > .02 ? [14, .68] : next.open ? [19, .86] : [22, .92];
     to = next; t0 = t;
   }
   if (!running) { running = true; requestAnimationFrame(paint); }
 }
 function side(notch, v) {
-  const mid = W / 2 + v.off, top = OVER + v.gap, x0 = mid - v.w / 2, bottom = top + v.h, r = clamp(v.r, 0, Math.min(v.h, v.w) / 2), c = 2 / (2 + .5 * clamp(v.open, 0, 1)), p = [], hold = y => clamp((y - top) / 60, 0, 1);
-  p.push([notch ? x0 - EAR : x0 + r, notch ? 0 : top, 0, 0]);
-  for (let i = 0; i <= 8; i++) { const a = Math.PI / 2 * i / 8; p.push(notch ? [x0 - EAR + EAR * Math.sin(a), top + EAR - EAR * Math.cos(a), 0, 0] : [x0 + r - r * Math.sin(a), top + r - r * Math.cos(a), 0, 0]); }
-  const s = top + (notch ? EAR : r), e = Math.max(bottom - r, s);
+  const h = Math.max(0, v.h), mid = W / 2 + v.off, top = OVER + v.gap, x0 = mid - v.w / 2, bottom = top + h, r = clamp(v.r, 0, Math.min(h, v.w) / 2), ear = Math.min(EAR, h / 2), c = 2 / (2 + .5 * clamp(v.open, 0, 1)), p = [], hold = y => clamp((y - top) / 60, 0, 1);
+  p.push([notch ? x0 - ear : x0 + r, notch ? 0 : top, 0, 0]);
+  for (let i = 0; i <= 8; i++) { const a = Math.PI / 2 * i / 8; p.push(notch ? [x0 - ear + ear * Math.sin(a), top + ear - ear * Math.cos(a), 0, 0] : [x0 + r - r * Math.sin(a), top + r - r * Math.cos(a), 0, 0]); }
+  const s = top + (notch ? ear : r), e = Math.max(bottom - r, s);
   for (let i = 1; i < 16; i++) { const y = s + (e - s) * i / 16; p.push([x0, y, -hold(y), 0]); }
   for (let i = 0; i <= 16; i++) { const a = Math.PI / 2 * i / 16, y = e + r * Math.sin(a) ** c; p.push([x0 + r - r * Math.max(0, Math.cos(a)) ** c, y, -Math.cos(a) * hold(y), Math.sin(a) * hold(y)]); }
   for (let i = 1; i <= 40; i++) p.push([x0 + r + (mid - x0 - r) * i / 40, bottom, 0, hold(bottom)]);
@@ -49,7 +50,9 @@ function contour(v) {
     const a = side(true, v), b = side(false, v), pinch = .5 * Math.sin(q * Math.PI);
     p = a.map((a, i) => { const m = a.map((n, j) => n + (b[i][j] - n) * q), near = 1 - i / 9; if (near > 0) m[0] += (mid - m[0]) * pinch * near * near; return m; });
   }
-  return p.concat(p.slice(0, -1).reverse().map(([x, y, nx, ny]) => [2 * mid - x, y, -nx, ny]));
+  p = p.concat(p.slice(0, -1).reverse().map(([x, y, nx, ny]) => [2 * mid - x, y, -nx, ny]));
+  if (v.bump > .01) for (const q of p) q[1] += v.bump * Math.max(0, 1 - ((q[0] - mid) / (v.w / 2)) ** 4) * Math.exp(-(((q[0] - W / 2 - v.at) / (v.w * .2)) ** 2));
+  return p;
 }
 function lengths(p) { let d = 0; const o = p.map((q, i) => i ? d += Math.hypot(q[0] - p[i - 1][0], q[1] - p[i - 1][1]) : 0); return o.map(x => x - d / 2); }
 function paint() {
@@ -91,18 +94,40 @@ function layout(animate = true) {
   trayAt = { off: onScreen(ca, TRAY.w) - wa, top: OVER + gap + ch + 12 };
   area = { x: c - w / 2, y: sunk + gap, w, h };
   if (adjust) { const l = Math.min(area.x, wa + trayAt.off - TRAY.w / 2), r = Math.max(area.x + w, wa + trayAt.off + TRAY.w / 2); area = { x: l, y: area.y, w: r - l, h: ch + 12 + TRAY.h }; }
-  morph({ w, h, gap, r: open ? 34 : notch ? clamp(ch / 3, 8, 18) : ch / 2, open: +open, pill: +!notch, off: c - wa, x: wa - W / 2, y: sunk - OVER, tray: +adjust }, animate);
-  emit('geom', { open, shape: P.shape, bar: ch, head: notch ? BAR : 30, top: OVER + gap, closedW: cw, notch, mx: ca - wa, ox: oa - wa, x: ca - mid, gap, away: !!away, adjust, held: !!grab, tx: trayAt.off, ty: trayAt.top, hole: 0, base: isPill() ? 0 : NOTCH });
+  tuckAt = { off: c - wa, mid: ca, w: cw, x: wa - W / 2 };
+  if (tuck && !open) showTuck([13, .95]); else morph({ w, h, gap, r: open ? 34 : notch ? clamp(ch / 3, 8, 18) : ch / 2, open: +open, pill: +!notch, off: c - wa, x: wa - W / 2, y: sunk - OVER, tray: +adjust }, animate, now() - back < .1 ? [15, .58] : null);
+  emit('geom', { open, tucked: !!tuck && !open, shape: P.shape, bar: ch, head: notch ? BAR : 30, top: OVER + gap, closedW: cw, notch, mx: ca - wa, ox: oa - wa, x: ca - mid, gap, away: !!away, adjust, held: !!grab, tx: trayAt.off, ty: trayAt.top, hole: 0, base: isPill() ? 0 : NOTCH });
 }
 const hit = () => mouse.x >= area.x - 4 && mouse.x <= area.x + area.w + 4 && mouse.y <= area.y + area.h + 4 && (area.y < 16 || mouse.y >= area.y - 4);
+// ---- hiding in the edge, as in tuck() and stir() in src/main.rs
+let tuck = null, tuckAt = {}, back = -9;
+function showTuck(pace) { morph({ w: tuckAt.w, h: tuck.strip, gap: 0, r: tuck.strip / 2, open: 0, pill: 0, off: tuckAt.off, x: tuckAt.x, y: -OVER, tray: 0, bump: tuck.bump, at: tuckAt.off + tuck.at }, true, pace); }
+function hideAway() {
+  if (adjust) return;
+  const t = tuck = { armed: false, touched: 0, strip: 5, bump: 0, at: 0 }; away = carry = null; landing = pinned = inside = open = false; layout();
+  const step = (ms, strip, bump, pace) => setTimeout(() => { if (tuck === t && !t.moved) { Object.assign(t, { strip, bump }); showTuck(pace); } }, ms);
+  if (!calm) step(700, 4, 5, [9, .9]);
+  step(1300, 0, 0, [7, .98]);
+}
+function stir() {
+  const t = tuck, near = Math.abs(mouse.x - tuckAt.mid) < tuckAt.w / 2 + 20 && mouse.y >= -2 && mouse.y < 44;
+  if (!near) { t.armed = true; t.touched = 0; if (t.moved && t.bump) { t.strip = t.bump = 0; showTuck([9, .95]); } return; }
+  if (!t.armed) return;
+  const edge = mouse.y <= (t.touched ? 12 : 4), begins = edge && !t.touched;
+  t.touched = edge ? t.touched || now() : 0; t.moved = true;
+  Object.assign(t, { strip: edge ? 3 : 0, bump: edge ? 14 : 1 + 5 * (1 - mouse.y / 44), at: clamp(mouse.x - tuckAt.mid, -tuckAt.w * .3, tuckAt.w * .3) });
+  showTuck(edge ? [6, .95] : [16, .9]);
+  const since = t.touched; if (begins) setTimeout(() => { if (tuck === t && t.touched === since) { tuck = null; back = now(); layout(); track(); } }, 520);
+}
 function track() {
+  if (tuck && !open) return stir();
   const is = hit() || !!grab || !!carry?.lifted;
   if (is === inside) return;
   inside = is;
   if (is && !adjust) swell(open ? 6 : 7);
-  if (is && !open && !adjust && P.open_on === 'hover' && !mouse.down) setTimeout(() => { if (hit() && !adjust && !mouse.down && !carry) show(); }, 140);
+  if (is && !open && !adjust && P.open_on === 'hover' && !mouse.down) setTimeout(() => { if (hit() && !adjust && !mouse.down && !carry && !tuck) show(); }, now() - back < .5 ? 800 : 140);
 }
-function show(tab) { left = 0; if (tab) emit('tab', tab); if (adjust) endAdjust(); if (open) return; open = true; layout(); setTimeout(() => { emit('events', events()); emit('volume', { level: 60, muted: false }); }, 350); }
+function show(tab) { left = 0; if (tab) emit('tab', tab); if (adjust) endAdjust(); if (open) return; open = true; tuck = null; layout(); setTimeout(() => { emit('events', events()); emit('volume', { level: 60, muted: false }); }, 350); }
 function hide() { stay = 0; if (open) { open = false; layout(); } }
 function goHome() { if (!away) return; away = carry = null; if (!isPill() && !calm) { landing = true; setTimeout(() => { if (landing) { landing = false; layout(); } }, 300); } if (open) stay = now() + 2.5; layout(); }
 function hold() {
@@ -201,7 +226,8 @@ window.fromLedge = m => {
     case 'pin': pinned = on; break;
     case 'hold': hold(); break;
     case 'home': goHome(); break;
-    case 'adjust': if (on) { adjust = true; open = pinned = false; away = carry = null; emit('pin', false); layout(); frame.contentWindow.focus(); } else endAdjust(); break;
+    case 'tuck': hideAway(); break;
+    case 'adjust': if (on) { adjust = true; tuck = null; open = pinned = false; away = carry = null; emit('pin', false); layout(); frame.contentWindow.focus(); } else endAdjust(); break;
     case 'grab': if (adjust) take(m.v); break;
     case 'nudge': { const v = place(); ['x', 'y', 'w', 'h'].forEach((k, i) => v[i] += m[k] || 0); setPlace(m.w ? 'right' : m.h ? 'bottom' : 'body', v); layout(); break; }
     case 'resetPlace': for (const k of ['x', 'pill_gap', 'notch_w', 'notch_h', 'pill_w', 'pill_h', 'scale']) P[k] = PREFS[k]; P = { ...P }; emit('prefs', P); if (open) stay = now() + 2.5; layout(); break;

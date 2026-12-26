@@ -5,7 +5,7 @@ here = pathlib.Path(__file__).parent
 icons = {}
 for f in sorted((here / "docs/icons").glob("*.svg")):
     svg = re.sub(r"<!--.*?-->", "", f.read_text(), flags=re.S)
-    if f.stem in ("pinned", "prev", "next", "play", "pause", "sleep", "bolt", "record", "start"):
+    if f.stem in ("pinned", "prev", "next", "play", "pause", "sleep", "bolt", "record", "start", "dot"):
         svg = svg.replace('fill="none"', 'fill="currentColor"', 1)
     icons[f.stem] = "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
 bridge = """<script>

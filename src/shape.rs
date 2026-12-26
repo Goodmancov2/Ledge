@@ -35,14 +35,16 @@ pub struct Shape {
     pub radius: f64,
     /// Middle of the shape, measured from the middle of the window.
     pub off: f64,
+    /// A soft drop hanging from the bottom edge: how far down, and where from the middle of the window.
+    pub bump: (f64, f64),
 }
 
 /// The tray under the closed shape while it is being adjusted.
 pub const TRAY: CGSize = CGSize { width: 456.0, height: 104.0 };
 
-const N: usize = 7;
+const N: usize = 9;
 /// w, h, gap, radius, how open it is (0 to 1, for the hairline and shadow),
-/// how much of a pill it is (0 = notch, 1 = pill), and the sideways offset.
+/// how much of a pill it is (0 = notch, 1 = pill), the sideways offset, and the bump.
 type Vals = [f64; N];
 
 /// A damped spring from any position and speed to a target.
@@ -116,6 +118,19 @@ struct Point {
 /// points, so any two outlines can be interpolated. Between notch and pill the top
 /// narrows to a neck and lets go, like a drop leaving a tap.
 fn contour(v: &Vals) -> Vec<Point> {
+    let mut c = plain(v);
+    let (w, mid, drop, at) = (v[0], WIN_W / 2.0 + v[6], v[7], WIN_W / 2.0 + v[8]);
+    if drop.abs() > 0.01 && w > 0.0 {
+        for p in &mut c {
+            // Fades out toward the sides, so the ends stay on the screen's edge.
+            let side = 1.0 - ((p.x - mid) / (w / 2.0)).powi(4);
+            p.y -= drop * side.max(0.0) * (-((p.x - at) / (w * 0.2)).powi(2)).exp();
+        }
+    }
+    c
+}
+
+fn plain(v: &Vals) -> Vec<Point> {
     let p = v[5].clamp(0.0, 1.0);
     if p <= 0.0 || p >= 1.0 {
         return outline_of(p < 0.5, v);
@@ -140,7 +155,10 @@ fn contour(v: &Vals) -> Vec<Point> {
 }
 
 fn outline_of(notch: bool, v: &Vals) -> Vec<Point> {
-    let [w, h, gap, radius, open, _, off] = *v;
+    let [w, h, gap, radius, open, _, off, ..] = *v;
+    let h = h.max(0.0);
+    // Almost hidden, the notch is shorter than its usual curves.
+    let ear = EAR.min(h * 0.5);
     let (mid, top) = (WIN_W / 2.0 + off, WIN_H - OVER - gap);
     let (x0, bottom) = (mid - w / 2.0, top - h);
     let r = radius.clamp(0.0, (h / 2.0).min(w / 2.0));
@@ -150,12 +168,12 @@ fn outline_of(notch: bool, v: &Vals) -> Vec<Point> {
     let mut half = Vec::with_capacity(80);
 
     let side_top = if notch {
-        half.push(still(x0 - EAR, WIN_H));
+        half.push(still(x0 - ear, WIN_H));
         for i in 0..=8 {
             let a = PI / 2.0 * (1.0 - i as f64 / 8.0);
-            half.push(still(x0 - EAR + EAR * a.cos(), top - EAR + EAR * a.sin()));
+            half.push(still(x0 - ear + ear * a.cos(), top - ear + ear * a.sin()));
         }
-        top - EAR
+        top - ear
     } else {
         half.push(still(x0 + r, top));
         for i in 0..=8 {
@@ -273,15 +291,16 @@ impl Layers {
         mask.addSublayer(&tray);
         clip.addSublayer(&tray_edge);
 
-        let v = [190.0, 30.0, 0.0, 10.0, 0.0, 0.0, 0.0];
+        let v = [190.0, 30.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         let spring = Spring { start: 0.0, from: v, speed: [0.0; N], to: v, omega: 20.0, zeta: 0.9 };
         Layers { mask, edge, shadow, motion: RefCell::new(Motion { spring, swells: vec![] }), tray, tray_edge }
     }
 
     /// Moves to a new shape, carrying on from the current position and speed.
-    pub fn morph(&self, s: Shape, open: bool, animate: bool, calm: bool) {
+    /// `pace` is the spring's (frequency, damping), if not the usual one.
+    pub fn morph(&self, s: Shape, open: bool, animate: bool, calm: bool, pace: Option<(f64, f64)>) {
         let now = CACurrentMediaTime();
-        let to = [s.w, s.h, s.gap, s.radius, if open { 1.0 } else { 0.0 }, if s.notch { 0.0 } else { 1.0 }, s.off];
+        let to = [s.w, s.h, s.gap, s.radius, if open { 1.0 } else { 0.0 }, if s.notch { 0.0 } else { 1.0 }, s.off, s.bump.0, s.bump.1];
         {
             let mut m = self.motion.borrow_mut();
             if !animate && m.spring.to == to {
@@ -290,6 +309,7 @@ impl Layers {
             let (from, speed) = if animate { m.spring.at(now) } else { (to, [0.0; N]) };
             let (omega, zeta) = match (calm, open) {
                 (true, _) => (70.0, 0.99),
+                _ if pace.is_some() => pace.unwrap_or_default(),
                 // Changing between notch and pill is slower and springier.
                 _ if (from[5] - to[5]).abs() > 0.02 => (14.0, 0.68),
                 (_, true) => (19.0, 0.86), // opens with the slightest overshoot
@@ -431,13 +451,28 @@ pub fn rect(s: Shape) -> (CGPoint, CGSize) {
 mod tests {
     use super::*;
 
-    const CLOSED: Vals = [190.0, 30.0, 0.0, 10.0, 0.0, 0.0, 0.0];
-    const OPEN: Vals = [620.0, 204.0, 0.0, 28.0, 1.0, 0.0, 0.0];
+    const CLOSED: Vals = [190.0, 30.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const OPEN: Vals = [620.0, 204.0, 0.0, 28.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+
+    #[test]
+    fn hidden_leaves_nothing_on_the_screen() {
+        let edge = WIN_H - OVER;
+        let low = |v: &Vals| contour(v).iter().map(|p| p.y).fold(f64::MAX, f64::min);
+        for pill in [0.0, 1.0] {
+            assert!(low(&[190.0, 0.0, 0.0, 10.0, 0.0, pill, 40.0, 0.0, 0.0]) >= edge - 1e-9);
+        }
+        // A sliver is no taller than asked, and the bump hangs where the pointer is, not at the ends.
+        assert!((low(&[190.0, 5.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0]) - (edge - 5.0)).abs() < 1e-6);
+        let c = contour(&[190.0, 2.0, 0.0, 10.0, 0.0, 0.0, 0.0, 12.0, 30.0]);
+        let tip = c.iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        assert!((tip.x - WIN_W / 2.0 - 30.0).abs() < 6.0 && tip.y > edge - 14.1 && tip.y < edge - 12.0, "{} {}", tip.x, tip.y);
+        assert!(c.iter().all(|p| (p.x - WIN_W / 2.0).abs() < 94.0 || p.y >= edge - 2.5));
+    }
 
     #[test]
     fn outlines_always_match_up() {
         let n = contour(&CLOSED).len();
-        for v in [CLOSED, OPEN, [1032.0, 720.0, 0.0, 28.0, 1.0, 0.0, 0.0], [96.0, 30.0, 10.0, 15.0, 0.0, 1.0, -300.0]] {
+        for v in [CLOSED, OPEN, [1032.0, 720.0, 0.0, 28.0, 1.0, 0.0, 0.0, 0.0, 0.0], [96.0, 30.0, 10.0, 15.0, 0.0, 1.0, -300.0, 0.0, 0.0]] {
             for p in [0.0, 0.001, 0.3, 0.5, 0.999, 1.0, 1.1] {
                 let mut v = v;
                 v[5] = p;
@@ -455,7 +490,7 @@ mod tests {
 
     #[test]
     fn notch_becomes_pill_without_a_jump() {
-        let at = |p: f64| contour(&[190.0, 30.0, 10.0 * p, 10.0 + 5.0 * p, 0.0, p, 0.0]);
+        let at = |p: f64| contour(&[190.0, 30.0, 10.0 * p, 10.0 + 5.0 * p, 0.0, p, 0.0, 0.0, 0.0]);
         for i in 0..200 {
             let (a, b) = (at(i as f64 / 200.0), at((i + 1) as f64 / 200.0));
             assert!(a.iter().zip(&b).all(|(a, b)| (a.x - b.x).hypot(a.y - b.y) < 2.0), "step {i}");
