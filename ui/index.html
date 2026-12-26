@@ -113,10 +113,19 @@ body:not(.hole) .tab[aria-selected=true] span+span{display:block}
 #hasTrack h1{font-size:20px;line-height:24px;font-weight:600}
 #hasTrack p{color:var(--t2);min-height:20px}
 .seek{display:flex;align-items:center;gap:12px;margin-top:12px;font-size:12px;line-height:16px;color:var(--t3)}
-#seek{flex:1;height:16px;display:flex;align-items:center}
-#seek div{height:6px;width:100%;border-radius:3px;background:var(--f2);overflow:hidden}
+#seek{flex:1;height:24px;margin:-4px 0;display:flex;align-items:center;position:relative;border-radius:12px;touch-action:none;--p:0}
+#seek div{height:6px;width:100%;border-radius:5px;background:var(--f2);overflow:hidden;transition:height var(--soft-t) var(--soft)}
+#seek:hover div,#seek.on div,#seek:focus-visible div{height:10px}
+#seek b{position:absolute;left:calc(var(--p)*(100% - 16px));width:16px;height:16px;border-radius:8px;background:#fff;box-shadow:0 0 0 2px #000;scale:0;transition:scale var(--jelly-t) var(--jelly);pointer-events:none}
+#seek:hover b,#seek:focus-visible b{scale:1}
+#seek.on b{scale:1.2}
+#seekRow span{min-width:28px}
+#seekRow span:last-child{text-align:right}
 #seek i{display:block;height:100%;width:100%;background:#fff;transform-origin:0 50%;transform:scaleX(0)}
 .ctl{display:flex;align-items:center;justify-content:center;gap:24px;margin-top:4px}
+.ctl:has(.skip:not([hidden])){gap:clamp(2px,3%,16px)}
+.ctl .skip .i{width:22px;height:22px}
+[hidden].skip{display:none}
 .ctl .ib{width:40px;height:40px;color:var(--t1)}
 .ctl .i{width:24px;height:24px}
 .ctl #play .i{width:28px;height:28px}
@@ -300,7 +309,7 @@ input[type=range]:active::-webkit-slider-thumb{scale:1.18}
     <div id="hasTrack">
       <h1 class="cut" id="tTitle"></h1>
       <p class="cut" id="tArtist"></p>
-      <div class="seek num" id="seekRow"><span id="tEl"></span><div id="seek"><div><i></i></div></div><span id="tDur"></span></div>
+      <div class="seek num" id="seekRow"><span id="tEl"></span><div id="seek" role="slider" tabindex="0" aria-label="Position in the track" aria-valuemin="0"><div><i></i></div><b></b></div><span id="tDur"></span></div>
       <div class="ctl" id="ctl"></div>
     </div>
     <div id="sug"></div>
@@ -601,11 +610,30 @@ function mini() {
 
 // ---- now playing
 function elapsed() { const m = S.media; return Math.min((m.elapsed || 0) + (m.playing ? (Date.now() - S.mediaAt) / 1000 : 0), m.duration || Infinity); }
-$('ctl').append(ib('prev', 'Previous', () => send('media', { v: 5 })), ib('play', 'Play', playPause), ib('next', 'Next', () => send('media', { v: 4 })));
-$('ctl').children[1].id = 'play';
+$('ctl').append(ib('prev', 'Previous', () => send('media', { v: 5 })), ib('back10', 'Back 10 seconds', () => skip(-10), 'ib skip'), ib('play', 'Play', playPause), ib('on10', 'Forward 10 seconds', () => skip(10), 'ib skip'), ib('next', 'Next', () => send('media', { v: 4 })));
+$('ctl').children[2].id = 'play';
 function playPause() { send('media', { v: 2 }); S.heard = Date.now(); S.media.elapsed = elapsed(); S.mediaAt = Date.now(); S.media.playing = !S.media.playing; render(); }
 $('artB').onclick = () => S.media.app && send('player', { v: S.media.app });
-$('seek').onclick = e => { const r = $('seek').getBoundingClientRect(), s = (e.clientX - r.left) / r.width * S.media.duration; send('seek', { v: s }); S.media.elapsed = s; S.mediaAt = Date.now(); now(); };
+// Moves playback. The player takes a moment to follow, so its next answers may still give the old place.
+function seekTo(s) {
+  const m = S.media; if (!m.duration) return;
+  s = Math.max(0, Math.min(m.duration - .5, s)); S.media.elapsed = s; S.mediaAt = S.soughtAt = Date.now(); seekKey = ''; now(); send('seek', { v: s });
+}
+const skip = d => seekTo(elapsed() + d);
+// Drag anywhere along the bar. The time follows the pointer, and playback moves when you let go.
+let scrub = null;
+const bar = $('seek'), spotAt = e => { const r = bar.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * S.media.duration; };
+function preview(s) { scrub = s; seekRun?.pause(); if (seekRun) seekRun.currentTime = Math.min(s, S.media.duration - .01) * 1000; knob(s); $('tEl').textContent = clock(s); }
+const knob = s => bar.style.setProperty('--p', S.media.duration ? s / S.media.duration : 0);
+bar.onpointerdown = e => { if (e.button || !S.media.duration) return; bar.setPointerCapture(e.pointerId); bar.classList.add('on'); preview(spotAt(e)); };
+bar.onpointermove = e => { if (scrub != null) preview(spotAt(e)); else if (S.media.duration) { bar.title = clock(spotAt(e)); } };
+bar.onpointerup = () => { if (scrub == null) return; const s = scrub; scrub = null; bar.classList.remove('on'); seekTo(s); };
+bar.onpointercancel = () => { scrub = null; bar.classList.remove('on'); seekKey = ''; now(); };
+bar.onkeydown = e => {
+  const d = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5, PageDown: -10, PageUp: 10 }[e.key];
+  if (d) skip(d); else if (e.key === 'Home') seekTo(0); else if (e.key === 'End') seekTo(S.media.duration); else return;
+  e.preventDefault(); e.stopPropagation();
+};
 const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
 // Music counts as relevant while it plays and for ten minutes after.
 const hasMusic = () => !!S.media.title && (S.media.playing || Date.now() - (S.heard || 0) < 600000);
@@ -619,6 +647,7 @@ function now() {
     $('tArtist').textContent = m.artist || m.album || '';
     const src = S.art || BLANK;
     if ($('art').getAttribute('src') !== src) { $('art').src = src; play($('art'), [{ opacity: 0 }, { opacity: 1 }], 300); }
+    if (scrub != null) return suggest(has);
     const e = elapsed();
     $('seekRow').style.visibility = m.duration ? '' : 'hidden';
     // One long animation the compositor runs by itself, restarted only when playback really changes.
@@ -629,6 +658,8 @@ function now() {
       seekRun = document.querySelector('#seek i').animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: m.duration * 1000, fill: 'both' });
       seekRun.currentTime = e * 1000; if (!m.playing) seekRun.pause();
     }
+    for (const b of document.querySelectorAll('.skip')) b.hidden = !m.duration;
+    knob(e); bar.setAttribute('aria-valuemax', Math.round(m.duration || 0)); bar.setAttribute('aria-valuenow', Math.round(e)); bar.setAttribute('aria-valuetext', clock(e));
     $('tEl').textContent = clock(e); $('tDur').textContent = m.duration ? clock(m.duration) : '';
     const ic = 'i i-' + (m.playing ? 'pause' : 'play'), i = $('play').firstChild;
     if (i.className !== ic) { i.className = ic; play(i, [{ transform: 'scale(.6)', opacity: .3 }, { transform: 'none', opacity: 1 }], 220); }
@@ -832,7 +863,10 @@ function prefs() {
   const U = S.update, busy = U.state === 'fetching' || U.state === 'looking', ub = btn(U.version ? (U.state === 'fetching' ? 'Updating…' : 'Update and reopen') : U.state === 'looking' ? 'Checking…' : 'Check now', () => send(U.version ? 'updateInstall' : 'updateLook'));
   ub.disabled = busy; if (U.version && !busy) ub.classList.add('go');
   const news = U.version ? 'Ledge ' + U.version + ' is ready' : 'Ledge ' + (U.here || ''), said = U.state === 'failed' ? U.error : U.version ? 'You have ' + U.here : U.state === 'current' ? 'Up to date' : null;
-  const upd = el('div', 'group', null, [set(news, ub, said), U.version && U.notes ? el('div', 'notes', U.notes.replace(/^- /gm, '• ')) : null, U.version ? null : flag('updates', 'Check for updates daily', 'Asks GitHub. Nothing installs until you say so')]);
+  // A waiting update shows first, and also where Check now always is.
+  const go = () => { const b = btn(ub.textContent, ub.onclick); b.className = ub.className; b.disabled = ub.disabled; return b; };
+  const ready = U.version ? el('div', 'group', null, [set(news, go(), said), U.notes ? el('div', 'notes', U.notes.replace(/^- /gm, '• ')) : null]) : null;
+  const upd = el('div', 'group', null, [set(news, ub, said), flag('updates', 'Check for updates daily', 'Asks GitHub. Nothing installs until you say so')]);
   const G = S.plugins, uses = p => p.hosts.length ? 'Can contact ' + p.hosts.join(' and ') : 'No internet access', works = p => p.misfit ? p.misfit + '. ' : '', range = p => p.min && p.max && !p.misfit ? `. For Ledge ${p.min} to ${p.max}` : '';
   const mine = G.have.map(p => { const rm = el('button', 'btn', 'Remove'); twice(rm, () => 'Remove with its data?', () => send('plugDel', { v: p.key }));
     if (!p.repo) return row(p.name, rm, works(p) + uses(p) + range(p));
@@ -863,7 +897,7 @@ function prefs() {
     ...(G.others ? [...G.repos.map(n => { const rm = el('button', 'btn', 'Remove'); twice(rm, () => 'Remove with its plugins?', () => send('repoDel', { v: n })); return row(n, rm); }), add,
       el('p', 'ask', G.error || 'These repositories only supply plugins, listed under Plugins at the top. They can’t change where Ledge gets its own updates.')] : [])] : [])]);
   list.replaceChildren(...[
-    U.version ? upd : null,
+    ready,
     el('div', 'group', null, [
       row('Shape', seg('shape', [['notch', 'Notch'], ['pill', 'Pill']])),
       row('Home position and size', el('div', 'row', null, [btn('Reset', () => { send('resetPlace'); toast('Back to default'); }), btn('Adjust', () => send('adjust', { v: true }))])),
@@ -901,7 +935,7 @@ function prefs() {
       set('Open at login', sw(S.login, v => send('login', { v }), 'Open at login')),
       row('Keyboard shortcut', el('span', 'v', '⌃⌥D')),
       row('Ledge', quit)]),
-    sec, U.version ? null : upd].filter(Boolean));
+    sec, upd].filter(Boolean));
   list.scrollTop = at;
 }
 
@@ -930,6 +964,7 @@ addEventListener('keydown', e => {
   if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
   if (+e.key >= 1 && +e.key <= TABS.length) tab(TABS[e.key - 1][0]);
   if (e.key === '/') { e.preventDefault(); tab('clips'); $('q').focus(); }
+  if (S.tab === 'now' && hasMusic() && S.media.duration && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); skip(e.key === 'ArrowLeft' ? -10 : 10); }
   if (e.key === ' ' && S.tab === 'now' && S.media.title && !e.target.matches('button')) { e.preventDefault(); playPause(); }
 });
 addEventListener('contextmenu', e => e.preventDefault());
@@ -980,7 +1015,10 @@ const ON = {
     $('peekInfo').textContent = v.info + (c?.app ? ', from ' + c.app : '');
     play(k[0], [{ opacity: 0 }, { opacity: 1 }], 160);
   },
-  media(v) { if (v.error) return; if ('art' in v) S.art = v.art; if (!v.title) S.art = ''; if (v.playing) S.heard = Date.now(); S.media = v; S.mediaAt = Date.now(); if (S.tab === 'now' && S.open) { now(); fit(); } },
+  media(v) { if (v.error) return;
+    // Just after a move, a player still on its way there would make the bar jump back.
+    const m = S.media; if (Date.now() - (S.soughtAt || 0) < 2500 && v.title === m.title && v.duration && Math.abs((v.elapsed || 0) - elapsed()) > 2) v.elapsed = elapsed();
+    if ('art' in v) S.art = v.art; if (!v.title) S.art = ''; if (v.playing) S.heard = Date.now(); S.media = v; S.mediaAt = Date.now(); if (S.tab === 'now' && S.open) { now(); fit(); } },
   shelf(v) { S.shelf = v; shelf(); },
   dropping(v) { document.body.classList.toggle('drop', v); },
   clips(v) { S.clips = v; clips(); },

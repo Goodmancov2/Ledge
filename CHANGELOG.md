@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.3
+
+- The time bar can be dragged: it grows under the pointer, shows the time you are at, and moves playback when you let go
+- Buttons to go back or forward 10 seconds, when the player says how long the track is. The arrow keys do the same
+- A waiting update shows at both the top and the bottom of Settings
+
 ## 0.6.2
 
 - Every plugin now says the oldest and newest Ledge it works with. Ledge won't install or run one outside that range, and Settings says why
