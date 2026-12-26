@@ -4,7 +4,7 @@
 
 - Ableton Live: a tab with play, record, loop, metronome, tempo, undo and redo, and a small version on Home. It shows only while Live is open, and each has its own switch in Settings
 - The shelf holds clips dragged from Live, as MIDI files or their samples. Clips side by side stay together: loop them with Command-L first
-- Instruments and effects can be dragged from Live too, once you allow it in Settings. This part is new and has not been tested on many setups
+- Instruments and effects can be dragged from Live too, once you allow it in Settings. This part is new and has not been fully tested
 - Text, images and files can be dragged straight out of the clipboard list
 - Files Ledge made for you are listed in Settings, and go to the Bin when you take them off the shelf
 - Plugins show who made them, and can have a Read me. Those from Ledge's own collection say Official Ledge
