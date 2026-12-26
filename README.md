@@ -6,7 +6,7 @@ A black dock for the top of the Mac screen, as a notch or a floating pill.
 
 ## Demo
 
-**[Try Ledge in your browser](https://goodmancov2.github.io/Ledge/)**. It is the app's own interface with made-up music and files.
+**[Try Ledge in your browser](https://goodmancov2.github.io/Ledge/)**. It is the app's own interface, with working plugins and made-up content.
 
 ## Features
 

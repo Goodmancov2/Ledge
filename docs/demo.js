@@ -5,7 +5,7 @@ const VERSION = document.documentElement.dataset.version;
 const $ = id => document.getElementById(id), stage = $('stage'), frame = $('app');
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), now = () => performance.now() / 1000;
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
-const PREFS = { shape: 'notch', pill_gap: 10, open_on: 'hover', show_music: true, show_timers: true, over_fullscreen: true, sound: 'Glass', record_clips: true, max_clips: 60, focus: 25, rest: 5, long_rest: 15, pomo_auto: false, ripple: true, x: 0, notch_w: 0, notch_h: 0, pill_w: 0, pill_h: 0, scale: 1, corners: false, corner_radius: 20, home_after: 5, main_screen: '', more_screens: [], updates: true, beta_plugins: false };
+const PREFS = { shape: 'notch', pill_gap: 10, open_on: 'hover', show_music: true, show_timers: true, over_fullscreen: true, sound: 'Glass', record_clips: true, max_clips: 60, focus: 25, rest: 5, long_rest: 15, pomo_auto: false, ripple: true, x: 0, notch_w: 0, notch_h: 0, pill_w: 0, pill_h: 0, scale: 1, corners: false, corner_radius: 20, home_after: 5, main_screen: '', more_screens: [], updates: true, live_home: true, beta_plugins: false };
 let P = { ...PREFS }, view = { w: 0, h: 0, z: 1 }, mouse = { x: -99, y: -99, down: false }, ready = false;
 let open = false, adjust = false, pinned = false, inside = false, away = null, landing = false, carry = null, carried = -9, grab = null, unused = 0, left = 0, stay = 0;
 let fit = [NOTCH, 60], size = [620, 204], area = { x: 0, y: 0, w: 0, h: 0 };
@@ -63,7 +63,7 @@ function paint() {
   const d = 'M' + p.map(q => q[0].toFixed(2) + ' ' + q[1].toFixed(2)).join('L') + 'Z', k = clamp(u.tray, 0, 1.1);
   let tray = '';
   if (k > .01) { const w = TRAY.w * (.8 + .2 * k), h = TRAY.h * (.8 + .2 * k), x = W / 2 + trayAt.off - w / 2, y = trayAt.top + TRAY.h / 2 - h / 2, r = 28; tray = `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1 ${-r} ${r}h${2 * r - w}a${r} ${r} 0 0 1 ${-r} ${-r}v${2 * r - h}a${r} ${r} 0 0 1 ${r} ${-r}Z`; }
-  frame.style.clipPath = `path("${d}${tray}")`;
+  $('clip').style.clipPath = `path("${d}${tray}")`;
   $('shade').setAttribute('d', d); $('rim').setAttribute('d', d); $('rim').style.opacity = clamp(u.open, 0, 1) * .14;
   $('under').style.filter = u.open > .02 ? `drop-shadow(0 8px 20px rgba(0,0,0,${.5 * clamp(u.open, 0, 1)}))` : '';
   const tr = $('trayRim'); tr.style.opacity = clamp(k, 0, 1) * .14; tr.setAttribute('x', W / 2 + trayAt.off - TRAY.w / 2 + .5); tr.setAttribute('y', trayAt.top + .5);
@@ -104,7 +104,7 @@ let tuck = null, tuckAt = {}, back = -9;
 function showTuck(pace) { morph({ w: tuckAt.w, h: tuck.strip, gap: 0, r: tuck.strip / 2, open: 0, pill: 0, off: tuckAt.off, x: tuckAt.x, y: -OVER, tray: 0, bump: tuck.bump, at: tuckAt.off + tuck.at }, true, pace); }
 function hideAway() {
   if (adjust) return;
-  const t = tuck = { armed: false, touched: 0, strip: 5, bump: 0, at: 0 }; away = carry = null; landing = pinned = inside = open = false; layout();
+  const t = tuck = { armed: false, touched: 0, strip: 5, bump: 0, at: 0 }; away = carry = null; landing = pinned = inside = open = false; Plug.close(); layout();
   const step = (ms, strip, bump, pace) => setTimeout(() => { if (tuck === t && !t.moved) { Object.assign(t, { strip, bump }); showTuck(pace); } }, ms);
   if (!calm) step(700, 4, 5, [9, .9]);
   step(1300, 0, 0, [7, .98]);
@@ -127,8 +127,8 @@ function track() {
   if (is && !adjust) swell(open ? 6 : 7);
   if (is && !open && !adjust && P.open_on === 'hover' && !mouse.down) setTimeout(() => { if (hit() && !adjust && !mouse.down && !carry && !tuck) show(); }, now() - back < .5 ? 800 : 140);
 }
-function show(tab) { left = 0; if (tab) emit('tab', tab); if (adjust) endAdjust(); if (open) return; open = true; tuck = null; layout(); setTimeout(() => { emit('events', events()); emit('volume', { level: 60, muted: false }); }, 350); }
-function hide() { stay = 0; if (open) { open = false; layout(); } }
+function show(tab) { left = 0; if (tab) emit('tab', tab); if (adjust) endAdjust(); if (open) return; open = true; tuck = null; Plug.sayFront(); layout(); setTimeout(() => { emit('events', events()); emit('volume', { level: 60, muted: false }); }, 350); }
+function hide() { stay = 0; if (open) { open = false; layout(); setTimeout(() => { if (!open) Plug.close(); }, 300); } }
 function goHome() { if (!away) return; away = carry = null; if (!isPill() && !calm) { landing = true; setTimeout(() => { if (landing) { landing = false; layout(); } }, 300); } if (open) stay = now() + 2.5; layout(); }
 function hold() {
   if (adjust || carry) return;
@@ -184,7 +184,7 @@ const DOC = c => svg(`<path d="M28 10h48l26 26v82H28z" fill="#fff"/><path d="M76
 let song = 0, playing = true, began = now() - 48, passed = 48, ids = 10, timers = [], ringing = false, gone = [], awake = false;
 const spot = () => playing ? now() - began : passed;
 const media = art => { const [title, artist, duration, a] = SONGS[song]; emit('media', { title, artist, duration, elapsed: Math.min(spot(), duration), playing, app: 'demo', ...(art ? { art: a } : {}) }); };
-const jump = n => { song = (song + n + SONGS.length) % SONGS.length; began = now(); passed = 0; media(true); };
+const jump = n => { song = (song + n + SONGS.length) % SONGS.length; began = now(); passed = 0; media(true); Plug.song(); };
 const T0 = Date.now(), min = n => T0 + n * 60000;
 const EVENTS = [{ key: 'a', title: 'Catch-up with Priya', start: min(12), end: min(42) }, { key: 'b', title: 'Dentist', start: min(150), end: min(180) }];
 const events = () => ({ access: 'ok', list: EVENTS.filter(e => !gone.includes(e.key)), hidden: gone.length });
@@ -202,11 +202,6 @@ const sendTimers = () => { timers.sort((a, b) => a.fire_at - b.fire_at); ringing
 const addTimer = o => timers.push({ id: ++ids, alarm: false, label: '', paused: null, daily: false, ringing: false, pomo: null, ...o });
 const timer = (id, f) => { const t = timers.find(t => t.id === id); if (t && f(t) === false) timers = timers.filter(o => o !== t); sendTimers(); };
 
-// The demo lists plugins but can't install them.
-const plug = { looked: false, others: false, repos: [] };
-function plugs(error = '') {
-  emit('plugins', { ...plug, error, have: [], busy: '', offers: plug.looked ? [{ key: 'weather', name: 'Weather', version: '1.2.0', min: '0.7.0', max: '0.9', readme: 'Shows the weather now, the next hours and the week ahead.\n\n- Add a town or city: swipe to the last page, or click the search icon by the dots\n- Move between towns: swipe, drag, click a dot or use the arrow keys\n- Remove a town, or change between °C and °F: use the search page\n\nA small version shows on Home when nothing else does.\n\nWeather data by Open-Meteo.com, CC BY 4.0. Icons from Lucide.', about: 'Now, the next hours and the week ahead', hosts: ['api.open-meteo.com', 'geocoding-api.open-meteo.com'], repo: '' }] : [] });
-}
 window.fromLedge = m => {
   const on = m.v === true, only = () => emit('toast', 'This works in the Mac app');
   switch (m.t) {
@@ -214,7 +209,7 @@ window.fromLedge = m => {
       setTimeout(() => {
         ready = true; const w = frame.contentWindow;
         for (const e of ['pointermove', 'pointerdown', 'pointerup']) w.addEventListener(e, v => point(v.clientX + to.x, v.clientY + to.y, e, v), true);
-        emit('symbols', w.ICONS); emit('prefs', P); layout(false); emit('shelf', shelf); sendTimers(); emit('clips', clips); emit('events', events()); media(true); emit('login', false); emit('update', { state: 'idle', here: VERSION });
+        emit('symbols', w.ICONS); emit('prefs', P); layout(false); emit('shelf', shelf); sendTimers(); emit('clips', clips); emit('events', events()); media(true); emit('login', false); emit('update', { state: 'idle', here: VERSION }); Plug.tell();
         emit('stats', { cpu: 9, mem: 54, battery: { pct: 82 }, awake });
       }); break;
     case 'closedWidth': { const n = [Math.round(m.v), Math.round(m.min)]; if (n + '' !== fit + '') { fit = n; if (!open) layout(!grab); } break; }
@@ -250,16 +245,20 @@ window.fromLedge = m => {
     case 'eventHide': gone.push(m.v); emit('events', events()); break;
     case 'eventsUnhide': gone = []; emit('events', events()); break;
     case 'awake': awake = on; break;
-    case 'plugList': plug.looked = true; plugs(); break;
-    case 'plugGet': plugs('Plugins work in the Mac app, not in this demo'); break;
-    case 'reposAllow': plug.others = m.v; plugs(); break;
-    case 'repoAdd': if (/^[\w-]+\/[\w.-]+$/.test(m.v)) { plug.repos = [...new Set([...plug.repos, m.v])]; plugs(); } else plugs('Use the form owner/name, or a GitHub address'); break;
-    case 'repoDel': plug.repos = plug.repos.filter(r => r !== m.v); plugs(); break;
-    case 'live': break;
+    case 'plugList': Plug.look(); break;
+    case 'plugGet': Plug.add(m.v); break;
+    case 'plugDel': Plug.remove(m.v); break;
+    case 'plugShow': Plug.show(m); break;
+    case 'plugHide': Plug.close(); break;
+    case 'reposAllow': Plug.others(on); break;
+    case 'repoAdd': case 'repoDel': Plug.repo(m.v, m.t === 'repoAdd'); break;
+    case 'homeSet': case 'homeForget': Plug.home(m.t === 'homeSet'); break;
+    case 'live': Plug.live(); break;
+    case 'liveDo': Plug.liveDo(m.v); break;
     case 'heldShow': case 'clipDrag': case 'shelfDrag': only(); break;
     case 'login': only(); emit('login', false); break;
     case 'updateLook': emit('update', { state: 'looking', here: VERSION }); setTimeout(() => emit('update', { state: 'current', here: VERSION }), 700); break;
-    case 'key': case 'volume': case 'mute': case 'plugHide': case 'plugShow': break;
+    case 'key': case 'volume': case 'mute': break;
     default: only();
   }
 };
@@ -274,7 +273,7 @@ setInterval(() => {
   if (rung.length) { rung.forEach(t => t.ringing = true); if (P.pomo_auto) rung.filter(t => t.pomo != null).forEach(t => { t.pomo = (t.pomo + 1) % 8; t.fire_at = Date.now() + pomo(t.pomo); t.ringing = false; }); sendTimers(); show('time'); stay = t + 3; }
   if (playing && spot() > SONGS[song][2]) jump(1);
   if (open || carry || hit()) unused = t; else if (away && P.home_after && t - unused > P.home_after) goHome();
-  if (open && !hit() && !carry && !pinned && !ringing && t > stay && !frame.contentDocument.activeElement?.matches('.field')) { if (++left > 1) hide(); } else left = 0;
+  if (open && !hit() && !carry && !pinned && !ringing && t > stay && !Plug.typing() && !frame.contentDocument.activeElement?.matches('.field')) { if (++left > 1) hide(); } else left = 0;
   if (open && Math.random() < .2) emit('stats', { cpu: 6 + Math.random() * 12, mem: 54, battery: { pct: 82 }, awake });
   $('clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }, 400);
@@ -293,5 +292,6 @@ function resize() {
   Object.assign($('desk').style, { width: view.w + 'px', height: view.h + 'px', transform: `scale(${z})` });
   layout(false);
 }
-if (matchMedia('(hover:none)').matches) { P.open_on = 'click'; $('tip').textContent = 'Tap the notch to open it.'; }
+if (matchMedia('(hover:none)').matches) { P.open_on = 'click'; $('tip').textContent = 'Tap the notch to open it. Everything in it is made up.'; }
 addEventListener('resize', resize); resize();
+frame.src = 'app.html';   // last, so everything here is ready for it

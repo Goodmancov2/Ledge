@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ledge demo</title>
+<link rel="icon" href="data:,">
 <meta name="description" content="Try Ledge, a dock for the top of the Mac screen, in your browser.">
 <style>
 *{box-sizing:border-box;margin:0}
@@ -21,26 +22,38 @@ main a:hover{background:rgba(255,255,255,.75)}main a:first-of-type:hover{backgro
 a:focus-visible{outline:3px solid #fff;outline-offset:2px}
 #stage{position:absolute;left:0;top:0;width:1120px;height:880px;pointer-events:none;will-change:transform}
 #stage svg{position:absolute;inset:0;overflow:visible}
+#clip{position:absolute;inset:0}
 #stage iframe{position:absolute;inset:0;width:1120px;height:880px;border:0;background:#000;pointer-events:auto;color-scheme:normal}
+#stage iframe.plug{inset:auto;transform-origin:0 0;color-scheme:dark}
+fieldset{border:0;padding:0;margin-top:32px;font-size:15px}
+legend{margin:0 auto 8px;padding:0}
+#apps{display:inline-flex;height:36px;padding:2px;border-radius:18px;background:rgba(255,255,255,.28)}
+#apps label{display:flex;align-items:center;padding:0 16px;border-radius:16px;white-space:nowrap}
+#apps input{position:absolute;opacity:0;pointer-events:none}
+#apps label:has(:checked){background:rgba(255,255,255,.75);font-weight:500}
+#apps label:has(:focus-visible){outline:3px solid #fff;outline-offset:2px}
 .corner{position:absolute;pointer-events:none;background:#000;display:none}
 </style>
 </head>
 <body>
 <div id="desk">
   <svg id="hills" viewBox="0 0 1200 400" preserveAspectRatio="none" aria-hidden="true"><path fill="#9aa9ad" d="M0 170C160 90 300 150 450 110s260-90 420-20 220 30 330 0v310H0z"/><path fill="#76898e" d="M0 260c180-80 330-10 520-50s300-70 420-20 180 40 260 20v190H0z"/><path fill="#4c6067" d="M0 340c220-60 380 0 600-30s380-60 600 0v90H0z"/></svg>
-  <div id="menubar"><span>Finder</span><span id="clock"></span></div>
+  <div id="menubar"><span id="front">Finder</span><span id="clock"></span></div>
   <main>
     <h1>Ledge</h1>
-    <p id="tip">Move the pointer up to the notch. Hold it to pick it up and carry it anywhere.</p>
+    <p id="tip">Move the pointer up to the notch. Hold it to pick it up and carry it anywhere. Everything in it is made up.</p>
     <a href="https://github.com/Goodmancov2/Ledge/releases/latest/download/Ledge.dmg">Download for Mac</a>
     <a href="https://github.com/Goodmancov2/Ledge">View on GitHub</a>
+    <fieldset><legend>App in front</legend><div id="apps"></div></fieldset>
   </main>
   <div id="stage">
     <svg id="under" width="1120" height="880" aria-hidden="true"><path id="shade" fill="#000"/></svg>
-    <iframe id="app" title="Ledge" src="app.html"></iframe>
+    <div id="clip"><iframe id="app" title="Ledge"></iframe></div>
     <svg id="over" width="1120" height="880" aria-hidden="true"><path id="rim" fill="none" stroke="#fff"/><rect id="trayRim" width="455" height="103" rx="28" fill="none" stroke="#fff"/></svg>
   </div>
 </div>
+<script src="plugins.js"></script>
+<script src="demo-plugins.js"></script>
 <script src="demo.js"></script>
 </body>
 </html>
