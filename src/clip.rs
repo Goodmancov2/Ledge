@@ -33,6 +33,27 @@ pub struct Clip {
     thumb: Option<String>,
 }
 
+pub enum Drag {
+    Text(String),
+    Files(Vec<String>),
+}
+
+impl Clip {
+    /// What to drag out. Timelines and most apps want a picture as a file, so it becomes one in `dir`.
+    pub fn to_drag(&self, dir: &std::path::Path) -> Option<Drag> {
+        Some(match &self.body {
+            Body::Text(s) => Drag::Text(s.clone()),
+            Body::Files(f) => Drag::Files(f.clone()),
+            Body::Image(d, png) => {
+                let d = if *png { d.clone() } else { img::to_png(d)? };
+                let when = chrono::DateTime::from_timestamp_millis(self.ts)?.with_timezone(&chrono::Local);
+                let p = crate::ableton::keep(dir, &when.format("Image %Y-%m-%d at %H.%M.%S").to_string(), "png", &d).ok()?;
+                Drag::Files(vec![p.to_string_lossy().into_owned()])
+            }
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Clips {
     pub record: bool,

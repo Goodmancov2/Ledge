@@ -10,7 +10,7 @@ if [ "$P" = debug ]; then cargo build; APP=dist/debug/Ledge.app; else cargo buil
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp icon.icns "$APP/Contents/Resources/"
-cp "target/$P/ledge" "$APP/Contents/MacOS/ledge"
+cp "${CARGO_TARGET_DIR:-target}/$P/ledge" "$APP/Contents/MacOS/ledge"
 cat > "$APP/Contents/Info.plist" <<X
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

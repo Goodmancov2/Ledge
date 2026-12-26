@@ -104,6 +104,9 @@ body:not(.hole) .tab[aria-selected=true] span+span{display:block}
 .ask strong{color:var(--t1);font-weight:500}
 .ask .row{justify-content:flex-end;margin-top:12px}
 .set .field{flex:1}
+.beta{color:var(--timer)!important;font-weight:500}
+.plugin{padding-top:12px!important;padding-bottom:12px!important}
+.by{color:#409cff!important;font-weight:700}
 .said{text-align:center;color:var(--t2);font-size:13px;padding:0 24px}
 .said:empty{display:none}
 .btn.sure{background:var(--stop);color:#000}
@@ -146,6 +149,11 @@ body:not(.hole) .tab[aria-selected=true] span+span{display:block}
 .sg.timer .tx b{color:var(--timer)}
 .sg .ib{display:none;width:28px;height:28px}
 .sg .ib .i{width:12px;height:12px}
+.sg.live .ib{display:grid;color:var(--t1)}
+.sg.live{gap:8px}
+.sg.live .tx{margin-left:4px}
+.sg.live .ib[title=Record][aria-pressed=true]{color:var(--stop)}
+.sg.live .ib .i{width:14px;height:14px}
 .sg:hover .ib,.sg .ib:focus-visible,.sg:focus-within .ib{display:grid;animation:pop var(--jelly-t) var(--jelly)}
 
 /* shelf */
@@ -251,6 +259,18 @@ input[type=range]{-webkit-appearance:none;appearance:none;flex:1;height:6px;bord
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:18px;border-radius:9px;background:#fff;box-shadow:0 0 0 2px #000;transition:scale var(--jelly-t) var(--jelly)}
 input[type=range]:active::-webkit-slider-thumb{scale:1.18}
 .group input[type=range]::-webkit-slider-thumb{box-shadow:0 0 0 2px #1c1c1e}
+
+/* Ableton Live. Its transport, while it is open */
+#live{flex-direction:column;justify-content:space-between;gap:12px}
+#live .tile{width:80px}
+#live .tile:disabled{opacity:.4;pointer-events:none}
+#liveRec[aria-pressed=true] div{color:#fff}
+#liveRec div:before{background:var(--stop)}
+#live .stat{gap:8px}
+#live .stat .ib+.btn{margin-left:auto}
+#liveAt{min-width:72px;color:var(--t1);font-weight:500}
+#liveBpm{min-width:76px;text-align:center}
+#live .ib:active{scale:.86}
 
 /* settings */
 #prefs{flex-direction:column;margin-bottom:-16px}
@@ -381,6 +401,11 @@ input[type=range]:active::-webkit-slider-thumb{scale:1.18}
     </div>
   </section>
 
+  <section class="view" id="live">
+    <div class="tiles" id="liveTiles"></div>
+    <div class="stat num" id="liveFoot"><span id="liveAt" title="Bar, beat, sixteenth"></span></div>
+  </section>
+
   <section class="view" id="prefs"><div class="seg" id="pane" role="group" aria-label="Settings pages"></div><div id="prefsList" class="scroll"></div></section>
   <div id="dropzone">Drop to hold</div>
   <div id="toast" role="status"></div>
@@ -460,7 +485,7 @@ const resized = new ResizeObserver(es => es.forEach(e => e.target.place?.(false)
 
 const press = (b, on) => b.setAttribute('aria-pressed', !!on);
 
-const S = { open: false, base: 190, hole: 0, tab: 'now', media: {}, art: '', mediaAt: 0, shelf: [], clips: [], sel: -1, rows: 0, update: { state: 'idle' }, plugins: { have: [], offers: [], repos: [] }, screens: [], notch: true, side: 0, k: 1, big: false, only: 'all', timers: [], events: { access: 'ok', list: [] }, prefs: {}, login: false };
+const S = { open: false, live: {}, base: 190, hole: 0, tab: 'now', media: {}, art: '', mediaAt: 0, shelf: [], clips: [], sel: -1, rows: 0, update: { state: 'idle' }, plugins: { have: [], offers: [], repos: [] }, screens: [], notch: true, side: 0, k: 1, big: false, only: 'all', timers: [], events: { access: 'ok', list: [] }, prefs: {}, login: false };
 
 let shown = []; // clipboard rows after search
 
@@ -481,7 +506,7 @@ function parseDur(s) {
   return m && (m[1] || m[2] || m[3]) ? Math.round(((+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0)) * 1000) : 0;
 }
 let toastT;
-function toast(s) { $('toast').textContent = s; $('toast').classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => $('toast').classList.remove('on'), 1300); }
+function toast(s) { $('toast').textContent = s; $('toast').classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => $('toast').classList.remove('on'), Math.max(1300, s.length * 65)); }
 // Clearing can't be undone, so the button asks once before it acts.
 function twice(b, ask, fn) {
   const label = b.textContent; let t;
@@ -491,7 +516,7 @@ function twice(b, ask, fn) {
 
 // ---- tabs. Each view has its own size and the shape grows to fit it.
 const TABS = [['now', 'Home', 'home', 204], ['shelf', 'Shelf', 'tray', 224], ['clips', 'Clipboard', 'clipboard', 0], ['time', 'Timers', 'timer', 244], ['sys', 'Controls', 'controls', 208]];
-const OWN = TABS.length;
+let OWN = TABS.length;
 function addTab([id, name, ic]) {
   const b = el('button', 'ib tab', null, [icon(ic), el('span', '', name)]);
   b.setAttribute('role', 'tab'); b.setAttribute('aria-label', name); b.title = name; b.id = 'tab-' + id; b.onclick = () => tab(id);
@@ -562,8 +587,18 @@ function plugins(v) {
   if (!same) { sugKey = ''; if (S.tab === 'now') now(); }
   prefs();
 }
+// The Live tab comes and goes with Live, before the plugins.
+const LIVE = ['live', 'Live', 'live', 208];
+function liveTab() {
+  const want = !!S.live.answers && S.prefs.live_tab !== false; if (want === TABS.includes(LIVE)) return;
+  if (want) {
+    TABS.splice(OWN++, 0, LIVE); addTab(LIVE); $('tabs').append(...TABS.map(([id]) => tabB(id)));
+    if (S.open) play(tabB('live'), [{ opacity: 0, transform: 'scale(.6)' }, { opacity: 1, transform: 'none' }]);
+  } else { if (S.tab === 'live') tab('now'); TABS.splice(TABS.indexOf(LIVE), 1); OWN--; tabB('live').remove(); }
+  $('tabs').place(false); edges();
+}
 // The parts of each view, in the order they arrive.
-const PARTS = { now: '#artB,#hasTrack h1,#hasTrack p,#seekRow,#ctl .ib,.sg,.quiet>*', shelf: '.file,.empty,.foot>*', clips: '.bar>*,.clip,.empty,#peek', time: '.tm,.empty,.make>*', sys: '.tile,.stat>*', prefs: '#pane,.group,.said' };
+const PARTS = { now: '#artB,#hasTrack h1,#hasTrack p,#seekRow,#ctl .ib,.sg,.quiet>*', shelf: '.file,.empty,.foot>*', clips: '.bar>*,.clip,.empty,#peek', time: '.tm,.empty,.make>*', sys: '.tile,.stat>*', live: '.tile,.stat>*', prefs: '#pane,.group,.said' };
 function arrive(id, x, y, skip) {
   [...$(id).querySelectorAll(PARTS[id] || 'none')].filter(e => e.offsetWidth && e !== skip).slice(0, 14)
     .forEach((e, i) => play(e, [{ opacity: 0, transform: `translate(${x}px,${y}px) scale(.96)` }, { opacity: 1, transform: 'none' }], SOFT.ms, i * 16));
@@ -574,7 +609,7 @@ function tab(id) {
   const from = S.tab, move = S.open && from !== id; S.tab = id;
   const was = TABS.map(([t]) => tabB(t).offsetLeft);
   for (const [t] of TABS) tabB(t).setAttribute('aria-selected', t === id);
-  press(gearB, id === 'prefs');
+  press(gearB, id === 'prefs'); if (id === 'prefs') send('live'); if (id === 'live') liveDo('now');
   document.querySelectorAll('.leaving').forEach(e => e.classList.remove('leaving')); clearTimeout(leaveT);
   for (const t of ORDER()) $(t).classList.toggle('on', t === id);
   if (move) {
@@ -718,6 +753,10 @@ function suggest(music) {
     rows.push({ at: Math.max(0, e.start - t0), id: 'e' + e.key, ic: 'calendar', b: e.title, s: e.start <= t0 ? 'Until ' + hm(e.end) : until(e.start), go: () => send('player', { v: 'com.apple.iCal' }), x: () => { S.events.list = S.events.list.filter(o => o !== e); send('eventHide', { v: e.key, end: e.end }); render(); } });
   for (const t of S.timers) if (!t.alarm || left(t) < 8 * 3600)
     rows.push({ at: t.ringing ? -1 : left(t) * 1000, id: 't' + t.id, cls: 'timer', ic: t.alarm ? 'alarm' : 'timer', b: t.alarm ? hm(t.fire_at) : clock(secs(t)), s: nameOf(t) + (t.paused != null ? ', paused' : ''), go: () => tab('time') });
+  const L = S.live.answers && S.prefs.live_home !== false && S.liveNow;
+  if (L) rows.push({ at: -.5, id: 'live', cls: 'live', ic: 'live', b: 'Live', s: L.at + (music ? '' : ', ' + bpmText(L)), go: () => S.prefs.live_tab !== false ? tab('live') : send('player', { v: 'com.ableton.live' }),
+    acts: () => [ib('record', 'Record', () => liveDo('record')), ib('play', 'Play', () => liveDo('play'))],
+    sync: d => { const [r, p] = d.querySelectorAll('.ib'), n = L.playing ? 'Pause' : 'Play'; press(r, L.record); p.firstChild.className = 'i i-' + (L.playing ? 'pause' : 'play'); p.title = p.ariaLabel = n; } });
   rows.sort((a, b) => a.at - b.at);
   if (S.shelf.length) rows.push({ id: 's' + S.shelf.length, ic: 'tray', img: S.shelf.length === 1 && S.shelf[0].icon, b: S.shelf.length === 1 ? S.shelf[0].name : S.shelf.length + ' items', s: 'On the shelf', go: () => tab('shelf') });
   const c = S.clips.filter(c => c.app || !c.pinned).sort((a, b) => b.ts - a.ts)[0];
@@ -730,8 +769,8 @@ function suggest(music) {
     fill($('sug'), list.map((r, i) => {
       const im = r.img && el('img'); if (im) { im.src = r.img; im.alt = ''; }
       const d = el('div', 'sg ' + (r.cls || ''), null, [el('div', 'lead', null, [im || icon(r.ic)]), el('div', 'tx num', null, [el('b', 'cut'), el('div', 'cut')]),
-        r.x && ib('x', 'Hide from Ledge', () => { const a = play(d, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateX(24px)' }], 160); if (a) { a.pause(); a.cancel(); d.style.pointerEvents = 'none'; d.animate([{ opacity: 1, transform: 'none', filter: 'blur(0)' }, { opacity: 0, transform: 'translateX(28px) scale(.92)', filter: 'blur(6px)' }], { duration: 180, easing: 'ease-in', fill: 'forwards' }).onfinish = r.x; } else r.x(); })]);
-      d.tabIndex = 0; d.setAttribute('role', 'button'); d.onclick = r.go; d.onkeydown = e => { if (e.key === 'Enter' && e.target === d) r.go(); };
+        ...(r.acts?.() || []), r.x && ib('x', 'Hide from Ledge', () => { const a = play(d, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateX(24px)' }], 160); if (a) { a.pause(); a.cancel(); d.style.pointerEvents = 'none'; d.animate([{ opacity: 1, transform: 'none', filter: 'blur(0)' }, { opacity: 0, transform: 'translateX(28px) scale(.92)', filter: 'blur(6px)' }], { duration: 180, easing: 'ease-in', fill: 'forwards' }).onfinish = r.x; } else r.x(); })]);
+      d.tabIndex = 0; d.setAttribute('role', 'button'); d.onclick = e => e.target.closest('.ib') || r.go(); d.onkeydown = e => { if (e.key === 'Enter' && e.target === d) r.go(); };
       if (S.open && had) play(d, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], 300, i * 40);
       return d;
     }));
@@ -747,15 +786,15 @@ function suggest(music) {
     const d = new Date(), [c, a] = $('sug').querySelectorAll('.quiet>div'), day = d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
     if (c.textContent !== hm(+d)) c.textContent = hm(+d); if (a.textContent !== day) a.textContent = day;
   }
-  list.forEach((r, i) => { const t = $('sug').querySelectorAll('.sg')[i].querySelector('.tx'); if (t.firstChild.textContent !== r.b) t.firstChild.textContent = r.b; if (t.lastChild.textContent !== r.s) t.lastChild.textContent = r.s; });
+  list.forEach((r, i) => { const d = $('sug').querySelectorAll('.sg')[i], t = d.querySelector('.tx'); r.sync?.(d); if (t.firstChild.textContent !== r.b) t.firstChild.textContent = r.b; if (t.lastChild.textContent !== r.s) t.lastChild.textContent = r.s; });
 }
 
 // ---- shelf
-function dragger(node, path) {
+function dragger(node, go) {
   node.onmousedown = e => {
     if (e.button || e.target.closest('.ib')) return;
     const x = e.clientX, y = e.clientY;
-    const mv = v => { if (Math.hypot(v.clientX - x, v.clientY - y) > 4) { up(); send('shelfDrag', { v: path }); } };
+    const mv = v => { if (Math.hypot(v.clientX - x, v.clientY - y) > 4) { up(); go(); } };
     const up = () => { removeEventListener('mousemove', mv); removeEventListener('mouseup', up); };
     addEventListener('mousemove', mv); addEventListener('mouseup', up);
   };
@@ -772,12 +811,12 @@ function shelf() {
       ib('x', 'Remove', () => send('shelfDel', { v: f.path }))]);
     c.classList.toggle('gone', f.missing);
     c.title = f.name + '\n' + (f.missing ? 'Moved or deleted since you added it' : 'Double-click to open');
-    if (!f.missing) { dragger(c, f.path); c.ondblclick = () => send('shelfOpen', { v: f.path }); }
+    if (!f.missing) { dragger(c, () => send('shelfDrag', { v: f.path })); c.ondblclick = () => send('shelfOpen', { v: f.path }); }
     return c;
   }));
 }
 glide($('files'), '.file'); glide($('sug'), '.sg'); glide($('cliplist'), '.clip');
-dragger($('dragAll'), '');
+dragger($('dragAll'), () => send('shelfDrag', { v: '' }));
 $('airdrop').onclick = () => send('airdrop');
 twice($('shelfClear'), () => 'Clear ' + S.shelf.length + '?', () => send('shelfClear'));
 
@@ -801,7 +840,7 @@ function clips() {
       el('div', 'lead', null, [lead]), el('div', 'body cut', t.replace(/\s+/g, ' ')), el('small', 'num', ago(c.ts)),
       el('div', 'acts', null, [pin, ib('x', 'Delete', () => send('clipDel', { id: c.id }))])]);
     r.title = (c.app ? 'From ' + c.app + '\n' : '') + c.text.slice(0, 600);
-    r.onclick = () => copy(c);
+    r.onclick = () => copy(c); dragger(r, () => send('clipDrag', { id: c.id }));
     r.onmouseenter = () => { if (S.big) { clearTimeout(peekT); peekT = setTimeout(() => peek(c), 70); } };
     return r;
   }));
@@ -866,7 +905,7 @@ function time() {
 }
 
 // ---- controls
-const tile = (id, ic, name, fn) => { const b = el('button', 'tile', null, [el('div', '', null, [icon(ic)]), el('span', '', name)]); b.id = id; b.onclick = () => fn(b); $('tiles').append(b); };
+const tile = (id, ic, name, fn, into = 'tiles') => { const b = el('button', 'tile', null, [el('div', '', null, [icon(ic)]), el('span', '', name)]); b.id = id; b.onclick = () => fn(b); $(into).append(b); };
 const toggle = k => b => { const on = b.getAttribute('aria-pressed') !== 'true'; press(b, on); send(k, { v: on }); };
 tile('awake', 'awake', 'Keep awake', toggle('awake'));
 tile('mute', 'mute', 'Mute', toggle('mute'));
@@ -874,6 +913,22 @@ tile('dark', 'dark', 'Dark mode', () => send('dark'));
 tile('shot', 'shot', 'Screenshot', () => send('shot'));
 tile('color', 'color', 'Pick colour', () => send('color'));
 tile('sleep', 'sleep', 'Display off', () => send('sleep'));
+// ---- Ableton Live
+const liveDo = v => { send('liveDo', { v }); if (v !== 'now') setTimeout(() => S.open && send('liveDo', { v: 'now' }), 220); };
+for (const [id, ic, name, what] of [['liveStart', 'start', 'To start', 'start'], ['livePlay', 'play', 'Play', 'play'], ['liveRec', 'record', 'Record', 'record'], ['liveLoop', 'loop', 'Loop', 'loop'], ['liveMet', 'metronome', 'Metronome', 'metronome'], ['liveUndo', 'undo', 'Undo', 'undo'], ['liveRedo', 'redo', 'Redo', 'redo']]) tile(id, ic, name, () => liveDo(what), 'liveTiles');
+const bpm = d => () => { const n = S.liveNow; if (!n) return; n.tempo = Math.max(20, Math.min(999, n.tempo + d)); liveNow(n); liveDo('tempo ' + n.tempo.toFixed(2)); };
+{
+  const b = (name, fn) => { const x = el('button', 'btn', name); x.onclick = fn; return x; };
+  $('liveFoot').append(ib('minus', 'Slower', bpm(-1)), el('b'), ib('plus', 'Faster', bpm(1)), b('Hold clip', () => send('liveHold')), b('Live settings', () => send('liveSettings')));
+  $('liveFoot').querySelector('b').id = 'liveBpm';
+}
+const bpmText = v => +v.tempo.toFixed(2) + ' BPM';
+function liveNow(v) {
+  S.liveNow = v; press($('liveRec'), v.record); press($('liveLoop'), v.loop); press($('liveMet'), v.metronome);
+  $('livePlay').querySelector('.i').className = 'i i-' + (v.playing ? 'pause' : 'play'); $('livePlay').lastChild.textContent = v.playing ? 'Pause' : 'Play';
+  $('liveUndo').disabled = !v.undo; $('liveRedo').disabled = !v.redo; $('liveAt').textContent = v.at; $('liveBpm').textContent = bpmText(v);
+  if (S.tab === 'now' && S.open) { now(); fit(); }
+}
 let volT;
 const paint = r => r.style.setProperty('--v', (r.value - r.min) / (r.max - r.min) * 100 + '%');
 $('vol').oninput = () => { paint($('vol')); clearTimeout(volT); volT = setTimeout(() => send('volume', { v: +$('vol').value }), 90); };
@@ -881,7 +936,7 @@ $('vol').oninput = () => { paint($('vol')); clearTimeout(volT); volT = setTimeou
 // ---- settings
 const setPref = (k, v) => { S.prefs = { ...S.prefs, [k]: v }; send('prefs', { v: S.prefs }); if (k === 'scale') fit(); };
 // The list of plugins is only fetched when this page is opened.
-let pane = 'settings', secOpen = false, asking = false, draft = '';
+let pane = 'settings', reading = '', secOpen = false, asking = false, draft = '';
 segment($('pane'), [['settings', 'Settings'], ['plugins', 'Plugins']], () => pane, v => {
   if (v === pane) return;
   const dir = v === 'plugins' ? 1 : -1; pane = v; $('prefsList').scrollTop = 0; prefs(); $('prefsList').scrollTop = 0;
@@ -897,7 +952,7 @@ function prefs() {
   const P = S.prefs, at = $('prefsList').scrollTop, list = $('prefsList');
   const set = (name, ctl, note) => el('label', 'set', null, [el('span', '', name, [note ? el('small', '', note) : null]), ctl]);
   const sw = (on, fn, name) => { const i = el('input', 'sw'); i.type = 'checkbox'; i.checked = on; i.ariaLabel = name; i.onchange = () => fn(i.checked); return i; };
-  const flag = (k, name, note) => set(name, sw(P[k], v => setPref(k, v), name), note);
+  const flag = (k, name, note, then) => set(name, sw(P[k], v => { setPref(k, v); then?.(); }, name), note);
   const seg = (k, opts) => { const d = el('div', 'seg'); segment(d, opts, () => S.prefs[k], v => setPref(k, v)); return d; };
   const pick = (k, opts) => { const s = el('select'); for (const [v, n] of opts) { const o = el('option', '', n); o.value = v; s.append(o); } s.value = P[k]; s.onchange = () => setPref(k, typeof P[k] === 'number' ? +s.value : s.value); return s; };
   const min = n => [n, n + ' min'];
@@ -905,8 +960,16 @@ function prefs() {
   const btn = (name, fn) => { const b = el('button', 'btn', name); b.onclick = fn; return b; };
   const curve = el('input'); Object.assign(curve, { type: 'range', min: 6, max: 60, ariaLabel: 'Corner size' }); curve.value = P.corner_radius; paint(curve);
   curve.oninput = () => { paint(curve); send('cornerRadius', { v: +curve.value }); }; curve.onchange = () => setPref('corner_radius', +curve.value);
-  const curveRow = set('Corner size', curve); curveRow.classList.add('fold'); curveRow.classList.toggle('shut', !P.corners);
   const row = (...a) => { const d = el('div', 'set', null, [el('span', '', a[0], [a[2] ? el('small', '', a[2]) : null]), a[1]]); return d; };
+  // Clips need Ledge's script chosen inside Live; devices need Live's own save button pressed.
+  const L = S.live, askLive = v => send('liveScript', { v }), un = btn('Remove', () => askLive(false));
+  const live = L.found ? el('div', 'group', null, [
+    row('Connect to Ableton Live', !L.script ? btn('Set up', () => askLive(true)) : un,
+      !L.script ? 'Holds clips and works Live’s transport. Adds a small script to Live’s User Library' : L.answers ? 'Ready. Drag a clip to the shelf. For several side by side, press ⌘L in Live first' : L.running ? 'In Live’s settings, under Tempo & MIDI, choose Ledge as a Control Surface. Restart Live if it isn’t listed' : 'Open Live to use it'),
+    L.script ? flag('live_tab', 'Live tab', 'Play, record, loop and tempo, while Live is open', liveTab) : null,
+    L.script ? flag('live_home', 'Live on Home', 'A small version with play and record') : null,
+    row('Hold instruments and effects', L.allowed ? el('span', 'v', 'On') : btn('Allow', () => send('liveAllow')), 'Presses Save Preset in Live for you, which needs Accessibility. macOS asks again after each Ledge update')]) : null;
+  const curveRow = set('Corner size', curve); curveRow.classList.add('fold'); curveRow.classList.toggle('shut', !P.corners);
   const quit = el('button', 'btn', 'Quit'); quit.onclick = () => send('quit');
   const cal = S.events.access === 'ok' ? el('span', 'v', 'On') : S.events.access === 'denied' ? el('span', 'v', 'Allow in System Settings') : el('button', 'btn', 'Allow');
   if (S.events.access === 'ask') cal.onclick = () => send('calendar');
@@ -918,16 +981,27 @@ function prefs() {
   const ready = U.version ? el('div', 'group', null, [set(news, go(), said), U.notes ? el('div', 'notes', U.notes.replace(/^- /gm, '• ')) : null]) : null;
   const upd = el('div', 'group', null, [set(news, ub, said), flag('updates', 'Check for updates daily', 'Asks GitHub. Nothing installs until you say so')]);
   const G = S.plugins, uses = p => p.lights ? 'Sets the lights on your monitor. No internet access' : p.hosts.length ? 'Can contact ' + p.hosts.join(' and ') : 'No internet access', works = p => p.misfit ? p.misfit + '. ' : '', range = p => p.min && p.max && !p.misfit ? `. For Ledge ${p.min} to ${p.max}` : '';
+  // Official comes from the signed list and never from what a plugin says. The maker of any other is the GitHub account it came from.
+  const plugin = (p, name, note, ...ctl) => {
+    const open = reading === p.key, read = p.readme ? btn(open ? 'Close' : 'Read me', () => { reading = open ? '' : p.key; prefs(); }) : null;
+    if (read) read.setAttribute('aria-expanded', open);
+    const r = row(name, el('div', 'row', null, [read, ...ctl]), note);
+    r.classList.add('plugin');
+    r.firstChild.firstChild.after(p.repo ? el('small', '', 'By ' + p.repo.split('/')[0] + ', unverified. From ' + p.repo) : el('small', 'by', 'Official Ledge'));
+    if (p.beta) r.firstChild.firstChild.after(el('small', 'beta', 'Beta, untested'));
+    return open ? el('div', 'pair', null, [r, el('div', 'notes', p.readme.replace(/^- /gm, '• '))]) : r;
+  };
   const mine = G.have.map(p => { const rm = el('button', 'btn', 'Remove'); twice(rm, () => 'Remove with its data?', () => send('plugDel', { v: p.key }));
-    if (!p.repo) return row(p.name, rm, works(p) + uses(p) + range(p));
-    return el('div', 'pair', null, [row(p.name, rm, works(p) + 'Unverified, from ' + p.repo + range(p)), p.hosts.length ? set('Internet', sw(p.net, v => send('plugNet', { key: p.key, v }), 'Internet for ' + p.name), 'Only ' + p.hosts.join(' and ')) : null]); });
-  const more = G.offers.map(p => { const old = G.have.some(h => h.key === p.key), b = btn(G.busy === p.key ? 'Getting it…' : old ? 'Update' : 'Get', () => send('plugGet', { v: p.key })); b.disabled = !!G.busy || !!p.misfit; return row(old ? p.name + ' ' + p.version : p.name, b, works(p) + (p.repo ? 'Unverified, from ' + p.repo + '. ' : '') + (p.about ? p.about + '. ' : '') + (p.repo && p.hosts.length ? 'Asks for ' + p.hosts.join(' and ') : uses(p)) + range(p)); });
+    if (!p.repo) return plugin(p, p.name, works(p) + uses(p) + range(p), rm);
+    return el('div', 'pair', null, [plugin(p, p.name, (works(p) + range(p).slice(2)).trim(), rm), p.hosts.length ? set('Internet', sw(p.net, v => send('plugNet', { key: p.key, v }), 'Internet for ' + p.name), 'Only ' + p.hosts.join(' and ')) : null]); });
+  const more = G.offers.filter(p => !p.beta || P.beta_plugins || G.have.some(h => h.key === p.key)).map(p => { const old = G.have.some(h => h.key === p.key), b = btn(G.busy === p.key ? 'Getting it…' : old ? 'Update' : 'Get', () => send('plugGet', { v: p.key })); b.disabled = !!G.busy || !!p.misfit; return plugin(p, old ? p.name + ' ' + p.version : p.name, works(p) + (p.about ? p.about + '. ' : '') + (p.repo && p.hosts.length ? 'Asks for ' + p.hosts.join(' and ') : uses(p)) + range(p), b); });
   if (pane === 'plugins') {
     const again = btn('Try again', () => send('plugList'));
     list.replaceChildren(...[
       mine.length ? el('div', 'group', null, mine) : null,
       more.length ? el('div', 'group', null, more) : null,
       G.error ? el('div', 'group', null, [row('That didn’t work', again, G.error)]) : null,
+      el('div', 'group', null, [flag('beta_plugins', 'Show beta plugins', 'Ones their makers haven’t fully tested. They may not work', prefs)]),
       el('p', 'said', G.busy === 'list' ? 'Looking for plugins…' : G.looked && !more.length ? 'You have every plugin there is' : G.error ? '' : G.others ? 'No plugin can see your clipboard, files or calendar.' : 'Official plugins only. They can’t see your clipboard, files or calendar.')].filter(Boolean));
     list.scrollTop = at;
     return;
@@ -978,7 +1052,9 @@ function prefs() {
       flag('pomo_auto', 'Start the next step automatically')]),
     el('div', 'group', null, [
       flag('record_clips', 'Keep clipboard history', 'Skips password managers and is erased when you quit, apart from pinned text'),
-      set('Items to keep', pick('max_clips', [30, 60, 200].map(n => [n, n])))]),
+      set('Items to keep', pick('max_clips', [30, 60, 200].map(n => [n, n]))),
+      row('Files Ledge has made', btn('Show', () => send('heldShow')), 'Clips from Live, and pictures dragged off the clipboard')]),
+    live,
     el('div', 'group', null, [
       row('Calendar events', cal),
       S.events.hidden ? row('Hidden events', back) : null,
@@ -1015,6 +1091,7 @@ addEventListener('keydown', e => {
   if (+e.key >= 1 && +e.key <= TABS.length) tab(TABS[e.key - 1][0]);
   if (e.key === '/') { e.preventDefault(); tab('clips'); $('q').focus(); }
   if (S.tab === 'now' && hasMusic() && S.media.duration && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); skip(e.key === 'ArrowLeft' ? -10 : 10); }
+  if (e.key === ' ' && S.tab === 'live' && !e.target.matches('button')) { e.preventDefault(); liveDo('play'); }
   if (e.key === ' ' && S.tab === 'now' && S.media.title && !e.target.matches('button')) { e.preventDefault(); playPause(); }
 });
 addEventListener('contextmenu', e => e.preventDefault());
@@ -1040,7 +1117,7 @@ const ON = {
     if (v.adjust) $('tInfo').textContent = `${Math.round(v.closedW)} × ${Math.round(v.bar)}, ` + (v.x ? `${Math.abs(Math.round(v.x))} ${v.x < 0 ? 'left' : 'right'}` : 'centred') + (v.shape === 'pill' ? `, ${Math.round(v.gap)} down` : '');
     c.toggle('hole', v.hole > 0);
     if (homeB.hidden === v.away) { homeB.hidden = !v.away; if (v.away) play(homeB, [{ opacity: 0, transform: 'scale(.4)' }, { opacity: 1, transform: 'none' }]); }
-    if (!was && v.open) { if (S.tab === 'clips') clips(); if (S.tab === 'now') now(); fit(); }
+    if (!was && v.open) { send('live'); if (S.tab === 'clips') clips(); if (S.tab === 'now') now(); fit(); }
     c.toggle('open', v.open);
     if (v.open && (plugOf(S.tab) || S.quiet)) plug();
     if (!was && v.open) { $('tabs').place(false); arrive(S.tab, 0, -14, small ? $('artB') : null); }
@@ -1055,7 +1132,7 @@ const ON = {
   tab, toast, plugins,
   prefs(v) {
     // Rebuilding would cut animations short, so only do it when something really changed.
-    const same = JSON.stringify(v) === JSON.stringify(S.prefs); S.prefs = v; $('tShape').sync(); $('pomoText').textContent = `${v.focus} min focus, ${v.rest} min break, then ${v.long_rest} min after four`; if (!same) { prefs(); clips(); } fit(); },
+    const same = JSON.stringify(v) === JSON.stringify(S.prefs); S.prefs = v; $('tShape').sync(); $('pomoText').textContent = `${v.focus} min focus, ${v.rest} min break, then ${v.long_rest} min after four`; if (!same) { prefs(); clips(); liveTab(); } fit(); },
   clipFull(v) {
     if (v.id !== S.peek) return;
     const k = [];
@@ -1077,12 +1154,16 @@ const ON = {
   screens(v) { const n = JSON.stringify(v) !== JSON.stringify(S.screens); S.screens = v; if (n) prefs(); },
   pin: setPin,
   login(v) { S.login = v; prefs(); },
+  live(v) { const n = JSON.stringify(v) !== JSON.stringify(S.live); S.live = v; if (!v.answers) S.liveNow = null; if (n) prefs(); liveTab(); if (v.answers && !S.liveNow) liveDo('now'); },
+  liveNow,
   update(v) { S.update = v; gearB.classList.toggle('news', !!v.version); gearB.title = v.version ? 'Settings, update ready' : 'Settings'; gearB.setAttribute('aria-label', gearB.title); prefs(); },
   volume(v) { const no = v.level == null; $('volRow').hidden = no; $('mute').hidden = no; $('vol').value = v.level ?? 0; paint($('vol')); press($('mute'), v.muted); },
   stats(v) { $('cpuN').textContent = Math.round(v.cpu) + '%'; $('memN').textContent = Math.round(v.mem) + '%'; press($('awake'), v.awake); $('batt').hidden = !v.battery; if (v.battery) $('battN').textContent = v.battery.pct + '%'; },
 };
 window.ledge = { on(k, v) { ON[k]?.(v); render(); } };
 setInterval(render, 500);
+setInterval(() => S.open && S.tab === 'prefs' && S.live.found && send('live'), 2000);
+setInterval(() => S.open && S.live.answers && (S.tab === 'live' || S.tab === 'now' && S.prefs.live_home !== false) && liveDo('now'), 250);
 segment($('kinds'), [['all', 'All'], ['text', 'Text'], ['image', 'Images'], ['files', 'Files']], () => S.only, v => { S.only = v; S.peek = null; clips(); });
 grow(false);
 tab('now');

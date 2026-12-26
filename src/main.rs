@@ -1,3 +1,4 @@
+mod ableton;
 mod clip;
 mod corners;
 mod img;
@@ -87,6 +88,12 @@ struct Prefs {
     more_screens: Vec<String>,
     /// Look for a new version once a day.
     updates: bool,
+    /// A tab with Ableton Live's transport, while Live is open and Ledge's script is chosen in it.
+    live_tab: bool,
+    /// The same in one row on Home.
+    live_home: bool,
+    /// List plugins that their makers call untested.
+    beta_plugins: bool,
 }
 
 impl Default for Prefs {
@@ -118,6 +125,9 @@ impl Default for Prefs {
             main_screen: String::new(),
             more_screens: vec![],
             updates: true,
+            live_tab: true,
+            live_home: true,
+            beta_plugins: false,
         }
     }
 }
@@ -279,6 +289,10 @@ thread_local! {
     static ICONS: RefCell<HashMap<String, (Option<SystemTime>, Option<String>)>> = RefCell::new(HashMap::new());
     static SCREENS: RefCell<Vec<screens::Screen>> = const { RefCell::new(Vec::new()) };
     static DRAGGING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Where the button last went down, from the top left of the main screen: what a drag from Live began on.
+    static PRESSED: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
+    /// Something from Live is over a dock.
+    static FROM_LIVE: Cell<Option<ableton::Held>> = const { Cell::new(None) };
 }
 
 // ---------- plumbing ----------
@@ -920,6 +934,8 @@ fn watch_pointer() {
     let seen = |e: &NSEvent| {
         each_dock(track);
         if e.r#type() == NSEventType::LeftMouseDown {
+            let (at, all) = (NSEvent::mouseLocation(), NSScreen::screens(mtm()));
+            PRESSED.set((at.x, all.firstObject().map_or(0.0, |s| s.frame().size.height) - at.y));
             watch_drag();
         }
     };
@@ -1042,16 +1058,78 @@ fn unshelve(gone: impl Fn(&String) -> bool) {
     emit_shelf();
 }
 
+/// Things Ledge had to make a file for: clips and devices from Live, and pictures dragged off the
+/// clipboard. A timeline points at the file, so it stays here until it is removed from the shelf.
+fn held_dir() -> PathBuf {
+    state_file().with_file_name("Held")
+}
+
+/// Taking something off the shelf bins the file only if Ledge made it.
+fn discard(gone: impl Fn(&String) -> bool) {
+    let dir = held_dir();
+    let ours: Vec<String> = st(|s| s.saved.shelf.iter().filter(|p| gone(p) && std::path::Path::new(p).starts_with(&dir)).cloned().collect());
+    for u in urls(&ours) {
+        let _ = NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&u, None);
+    }
+    unshelve(gone);
+}
+
+/// Asks Live for what was just dropped. It has to finish its drag first.
+fn hold_from_live(what: ableton::Held) {
+    if what == ableton::Held::Device && !ableton::allowed() {
+        emit_here("toast", &json!("Allow Ledge under Accessibility, then drag it here again"));
+        std::thread::spawn(ableton::allow);
+        return;
+    }
+    let (at, here, dir) = (PRESSED.get(), HERE.get(), held_dir());
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let got = match what {
+            ableton::Held::Clip => ableton::clips(&dir),
+            ableton::Held::Device => ableton::device(at, &dir).map(|p| vec![p]),
+        };
+        on_main(move || {
+            at_dock(here, || match got {
+                Ok(files) => shelve(files.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
+                Err(why) => emit_here("toast", &json!(why)),
+            })
+        });
+    });
+}
+
 fn urls(paths: &[String]) -> Vec<Retained<NSURL>> {
     paths.iter().filter(|p| std::path::Path::new(p).exists()).map(|p| NSURL::fileURLWithPath(&NSString::from_str(p))).collect()
 }
 
 fn drag_out(paths: Vec<String>) {
     let urls = urls(&paths);
-    if urls.is_empty() {
+    let icon = |u: &NSURL| NSWorkspace::sharedWorkspace().iconForFile(&u.path().unwrap_or_default());
+    let items = urls.iter().map(|u| (ProtocolObject::from_retained(u.clone()), icon(u))).collect();
+    DRAGGING.set(paths);
+    begin_drag(items);
+}
+
+/// Drags something out of the clipboard list, which keeps it.
+fn drag_clip(id: u64) {
+    let dir = held_dir();
+    match st(|s| s.clips.items.iter().find(|c| c.id == id).and_then(|c| c.to_drag(&dir))) {
+        Some(clip::Drag::Files(paths)) => {
+            drag_out(paths);
+            DRAGGING.take();
+        }
+        Some(clip::Drag::Text(s)) => {
+            #[allow(deprecated)]
+            let icon = NSWorkspace::sharedWorkspace().iconForFileType(ns_string!("txt"));
+            begin_drag(vec![(ProtocolObject::from_retained(NSString::from_str(&s)), icon)]);
+        }
+        None => emit_here("toast", &json!("That can’t be dragged")),
+    }
+}
+
+fn begin_drag(items: Vec<(Retained<ProtocolObject<dyn NSPasteboardWriting>>, Retained<NSImage>)>) {
+    if items.is_empty() {
         return;
     }
-    DRAGGING.set(paths.clone());
     ui(|u| {
         let at = u.panel.mouseLocationOutsideOfEventStream();
         let Some(ev) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
@@ -1059,14 +1137,13 @@ fn drag_out(paths: Vec<String>) {
             u.panel.windowNumber(), None, 0, 1, 1.0,
         ) else { return };
         let p = u.web.convertPoint_fromView(at, None);
-        let items: Vec<_> = urls
+        let items: Vec<_> = items
             .iter()
             .enumerate()
-            .map(|(i, url)| {
-                let it = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), ProtocolObject::from_ref(&**url));
-                let icon = NSWorkspace::sharedWorkspace().iconForFile(&url.path().unwrap_or_default());
+            .map(|(i, (what, icon))| {
+                let it = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), what);
                 let o = i.min(6) as f64 * 5.0;
-                unsafe { it.setDraggingFrame_contents(NSRect::new(NSPoint::new(p.x - 24.0 + o, p.y - 24.0 + o), NSSize::new(48.0, 48.0)), Some(&icon)) };
+                unsafe { it.setDraggingFrame_contents(NSRect::new(NSPoint::new(p.x - 24.0 + o, p.y - 24.0 + o), NSSize::new(48.0, 48.0)), Some(icon)) };
                 it
             })
             .collect();
@@ -1337,6 +1414,7 @@ fn on_message(m: Value) {
             st(|s| s.clips.copy(id));
             emit("clips", &st(|s| s.clips.json()));
         }
+        "clipDrag" => drag_clip(id),
         "clipFull" => st(|s| s.clips.send_full(id)),
         "clipPin" | "clipDel" | "clipClear" => {
             let t = m["t"].as_str().unwrap_or("");
@@ -1378,8 +1456,8 @@ fn on_message(m: Value) {
         "shelfReveal" => {
             NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&urls(&[arg.into()])))
         }
-        "shelfDel" => unshelve(|p| p == arg),
-        "shelfClear" => unshelve(|_| true),
+        "shelfDel" => discard(|p| p == arg),
+        "shelfClear" => discard(|_| true),
         "airdrop" => unsafe {
             let items: Vec<Retained<AnyObject>> = urls(&st(|s| s.saved.shelf.clone())).into_iter().map(|u| Retained::cast_unchecked(u)).collect();
             if let Some(s) = NSSharingService::sharingServiceNamed(NSSharingServiceNameSendViaAirDrop) {
@@ -1425,6 +1503,49 @@ fn on_message(m: Value) {
             st(|s| s.saved.hidden.clear());
             save();
             sys::send_events();
+        }
+        "live" => emit("live", &ableton::state()),
+        "liveScript" => {
+            if !on {
+                ableton::remove();
+            } else if let Err(why) = ableton::install() {
+                emit_here("toast", &json!(why));
+            }
+            emit("live", &ableton::state());
+        }
+        // Asked only while the Live tab is on show. One question at a time, so a busy Live isn't flooded.
+        "liveDo" => {
+            static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            use std::sync::atomic::Ordering::Relaxed;
+            let what = arg.to_string();
+            if ASKING.swap(true, Relaxed) && what == "now" {
+                return;
+            }
+            std::thread::spawn(move || {
+                let now = ableton::transport(&what);
+                ASKING.store(false, Relaxed);
+                on_main(move || match now {
+                    Some(v) => emit("liveNow", &v),
+                    None => emit("live", &ableton::state()),
+                });
+            });
+        }
+        "liveHold" => hold_from_live(ableton::Held::Clip),
+        "liveSettings" => {
+            let here = HERE.get();
+            if ableton::allowed() {
+                std::thread::spawn(ableton::settings);
+            } else {
+                at_dock(here, || emit_here("toast", &json!("Allow Ledge under Accessibility, then try again")));
+                std::thread::spawn(ableton::allow);
+            }
+        }
+        "liveAllow" => {
+            std::thread::spawn(ableton::allow);
+        }
+        "heldShow" => {
+            let _ = std::fs::create_dir_all(held_dir());
+            sys::run(Command::new("/usr/bin/open").arg(held_dir()));
         }
         "login" => {
             let s = unsafe { SMAppService::mainAppService() };
@@ -1518,7 +1639,7 @@ define_class!(
         #[unsafe(method(draggingEntered:))]
         fn drag_entered(&self, i: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
             let op = drop_op(i);
-            if op != NSDragOperation::None {
+            if op != NSDragOperation::None || FROM_LIVE.get().is_some() {
                 at_web(self, || {
                     open(Some("shelf"));
                     emit_here("dropping", &json!(true));
@@ -1530,6 +1651,18 @@ define_class!(
         #[unsafe(method(draggingUpdated:))]
         fn drag_updated(&self, i: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
             drop_op(i)
+        }
+
+        // Live may not let its own things go to other apps. The drag then ends here without a drop.
+        #[unsafe(method(draggingEnded:))]
+        fn drag_ended(&self, _i: &ProtocolObject<dyn NSDraggingInfo>) {
+            if let Some(what) = FROM_LIVE.take() {
+                at_web(self, || {
+                    if pointer_inside() {
+                        hold_from_live(what);
+                    }
+                });
+            }
         }
 
         #[unsafe(method(draggingExited:))]
@@ -1545,6 +1678,10 @@ define_class!(
         #[unsafe(method(performDragOperation:))]
         fn drag_perform(&self, i: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
             at_web(self, || emit_here("dropping", &json!(false)));
+            if let Some(what) = FROM_LIVE.take() {
+                at_web(self, || hold_from_live(what));
+                return true.into();
+            }
             let paths = clip::file_paths(&i.draggingPasteboard());
             let ok = !paths.is_empty();
             shelve(paths);
@@ -1566,10 +1703,15 @@ fn drop_op(i: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
     // The shelf only remembers where a file is, so it never moves the original.
     let mask = i.draggingSourceOperationMask();
     let ours = i.draggingSource().is_some();
-    if ours || clip::file_paths(&i.draggingPasteboard()).is_empty() {
+    let pb = i.draggingPasteboard();
+    let files = !clip::file_paths(&pb).is_empty();
+    FROM_LIVE.set(if ours || files { None } else { ableton::held(&pb) });
+    if ours || !(files || FROM_LIVE.get().is_some()) {
         return NSDragOperation::None;
     }
-    [NSDragOperation::Link, NSDragOperation::Copy, NSDragOperation::Generic]
+    // Live takes back what it hears was linked or moved, so a copy comes first there.
+    let first = if files { NSDragOperation::Link } else { NSDragOperation::Copy };
+    [first, NSDragOperation::Copy, NSDragOperation::Generic]
         .into_iter()
         .find(|o| mask.contains(*o))
         .unwrap_or(NSDragOperation::None)
@@ -1682,7 +1824,7 @@ fn build(mtm: MainThreadMarker, scale: f64) {
     unsafe {
         let _: () = msg_send![&*web, setValue: &*NSNumber::new_bool(false), forKey: ns_string!("drawsBackground")];
     }
-    web.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
+    web.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }, &NSString::from_str(ableton::MARKER)]));
     clip.addSubview(&web);
     panel.setContentView(Some(&host));
     let layers = shape::Layers::new(&host, &clip, scale);
@@ -1707,7 +1849,9 @@ fn main() {
             return;
         }
     }
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // A test can ask for an ordinary app, which screen tools can see.
+    let plain = cfg!(debug_assertions) && std::env::var_os("LEDGE_PLAIN").is_some();
+    app.setActivationPolicy(if plain { NSApplicationActivationPolicy::Regular } else { NSApplicationActivationPolicy::Accessory });
 
     let saved: Saved = std::fs::read(state_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut clips = clip::Clips::new();

@@ -10,6 +10,11 @@ fn thumb(im: &NSImage, max: f64) -> Option<String> {
     Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.to_vec())))
 }
 
+pub fn to_png(d: &[u8]) -> Option<Vec<u8>> {
+    let rep = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(d))?;
+    Some(unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?.to_vec())
+}
+
 /// The colours of an image shrunk to 24 pixels.
 pub fn pixels(d: &[u8]) -> Option<Vec<[u8; 3]>> {
     let rep = small(&*NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(d))?, 24.0)?;
@@ -75,7 +80,7 @@ pub fn thumb_from_file(path: &str, max: f64) -> Option<String> {
 
 /// Renders the SF Symbols the UI uses; it draws them as masks, so only alpha matters.
 pub fn symbols() -> serde_json::Value {
-    const NAMES: [(&str, &str); 36] = [
+    const NAMES: [(&str, &str); 44] = [
         ("music", "music.note"), ("tray", "tray"), ("clipboard", "list.clipboard"), ("timer", "timer"), ("controls", "switch.2"),
         ("gear", "gearshape"), ("pin", "pin"), ("pinned", "pin.fill"), ("x", "xmark"), ("prev", "backward.fill"),
         ("next", "forward.fill"), ("back10", "gobackward.10"), ("on10", "goforward.10"), ("play", "play.fill"), ("pause", "pause.fill"), ("search", "magnifyingglass"),
@@ -83,6 +88,8 @@ pub fn symbols() -> serde_json::Value {
         ("dark", "circle.lefthalf.filled"), ("shot", "camera.viewfinder"), ("color", "eyedropper"), ("sleep", "moon.fill"),
         ("alarm", "alarm"), ("text", "text.alignleft"), ("file", "doc"), ("calendar", "calendar"), ("airdrop", "square.and.arrow.up"),
         ("trash", "trash"), ("refresh", "arrow.clockwise"), ("bolt", "bolt.fill"), ("home", "house"), ("minus", "minus"), ("dockup", "arrow.up.to.line"), ("expand", "chevron.compact.down"), ("collapse", "chevron.compact.up"),
+        ("live", "pianokeys"), ("start", "backward.end.fill"), ("record", "circle.fill"), ("loop", "repeat"), ("metronome", "metronome"),
+        ("undo", "arrow.uturn.backward"), ("redo", "arrow.uturn.forward"), ("plus", "plus"),
     ];
     let cfg = NSImageSymbolConfiguration::configurationWithPointSize_weight(40.0, unsafe { NSFontWeightMedium });
     let mut out = serde_json::Map::new();

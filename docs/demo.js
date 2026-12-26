@@ -5,7 +5,8 @@ const VERSION = document.documentElement.dataset.version;
 const $ = id => document.getElementById(id), stage = $('stage'), frame = $('app');
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), now = () => performance.now() / 1000;
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
-const PREFS = { shape: 'notch', pill_gap: 10, open_on: 'hover', show_music: true, show_timers: true, over_fullscreen: true, sound: 'Glass', record_clips: true, max_clips: 60, focus: 25, rest: 5, long_rest: 15, pomo_auto: false, ripple: true, x: 0, notch_w: 0, notch_h: 0, pill_w: 0, pill_h: 0, scale: 1, corners: false, corner_radius: 20, home_after: 5, main_screen: '', more_screens: [], updates: true };
+const PREFS = { shape: 'notch', pill_gap: 10, open_on: 'hover', show_music: true, show_timers: true, over_fullscreen: true, sound: 'Glass', record_clips: true, max_clips: 60, focus: 25, rest: 5, long_rest: 15, pomo_auto: false, ripple: true, x: 0, notch_w: 0, notch_h: 0, pill_w: 0, pill_h: 0, scale: 1, corners: false, corner_radius: 20, home_after: 5, main_screen: '', more_screens: [], updates: true, live_tab: true, live_home: false, beta_plugins: false };
+const liveSet = { playing: false, record: false, loop: true, metronome: false, undo: true, redo: false, tempo: 120, beat: 0 };
 let P = { ...PREFS }, view = { w: 0, h: 0, z: 1 }, mouse = { x: -99, y: -99, down: false }, ready = false;
 let open = false, adjust = false, pinned = false, inside = false, away = null, landing = false, carry = null, carried = -9, grab = null, unused = 0, left = 0, stay = 0;
 let fit = [NOTCH, 60], size = [620, 204], area = { x: 0, y: 0, w: 0, h: 0 };
@@ -180,7 +181,7 @@ const timer = (id, f) => { const t = timers.find(t => t.id === id); if (t && f(t
 // The demo lists plugins but can't install them.
 const plug = { looked: false, others: false, repos: [] };
 function plugs(error = '') {
-  emit('plugins', { ...plug, error, have: [], busy: '', offers: plug.looked ? [{ key: 'weather', name: 'Weather', version: '1.1.0', min: '0.5.0', max: '0.9', about: 'Now, the next hours and the week ahead', hosts: ['api.open-meteo.com', 'geocoding-api.open-meteo.com'], repo: '' }] : [] });
+  emit('plugins', { ...plug, error, have: [], busy: '', offers: plug.looked ? [{ key: 'weather', name: 'Weather', version: '1.2.0', min: '0.7.0', max: '0.9', readme: 'Shows the weather now, the next hours and the week ahead.\n\n- Add a town or city: swipe to the last page, or click the search icon by the dots\n- Move between towns: swipe, drag, click a dot or use the arrow keys\n- Remove a town, or change between °C and °F: use the search page\n\nA small version shows on Home when nothing else does.\n\nWeather data by Open-Meteo.com, CC BY 4.0. Icons from Lucide.', about: 'Now, the next hours and the week ahead', hosts: ['api.open-meteo.com', 'geocoding-api.open-meteo.com'], repo: '' }] : [] });
 }
 window.fromLedge = m => {
   const on = m.v === true, only = () => emit('toast', 'This works in the Mac app');
@@ -229,6 +230,14 @@ window.fromLedge = m => {
     case 'reposAllow': plug.others = m.v; plugs(); break;
     case 'repoAdd': if (/^[\w-]+\/[\w.-]+$/.test(m.v)) { plug.repos = [...new Set([...plug.repos, m.v])]; plugs(); } else plugs('Use the form owner/name, or a GitHub address'); break;
     case 'repoDel': plug.repos = plug.repos.filter(r => r !== m.v); plugs(); break;
+    case 'live': emit('live', { found: true, script: true, running: true, answers: true, allowed: true }); break;
+    case 'liveDo': {
+      const [w, n] = m.v.split(' '), s = liveSet, was = s.t || Date.now(); s.t = Date.now();
+      if (s.playing) s.beat += (s.t - was) / 60000 * s.tempo;
+      if (w === 'play') s.playing = !s.playing; else if (w === 'start') s.beat = 0; else if (w === 'tempo') s.tempo = +n; else if (w in s && w !== 'undo' && w !== 'redo') s[w] = !s[w];
+      emit('liveNow', { ...s, at: `${1 + Math.floor(s.beat / 4)}.${1 + Math.floor(s.beat) % 4}.${1 + Math.floor(s.beat * 4) % 4}` }); break;
+    }
+    case 'liveHold': case 'liveSettings': case 'liveScript': case 'heldShow': case 'clipDrag': case 'shelfDrag': only(); break;
     case 'login': only(); emit('login', false); break;
     case 'updateLook': emit('update', { state: 'looking', here: VERSION }); setTimeout(() => emit('update', { state: 'current', here: VERSION }), 700); break;
     case 'key': case 'volume': case 'mute': case 'plugHide': case 'plugShow': break;

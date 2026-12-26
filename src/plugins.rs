@@ -69,6 +69,10 @@ struct Origin {
     /// The versions of Ledge it works with, as its list last said. Empty if added before 0.6.2.
     min_ledge: String,
     max_ledge: String,
+    /// How to use it, as its list last said.
+    readme: String,
+    /// Its maker hasn't tested it fully, as its list last said.
+    beta: bool,
 }
 
 impl Have {
@@ -108,6 +112,10 @@ struct Offer {
     min_ledge: String,
     #[serde(default)]
     max_ledge: String,
+    #[serde(default)]
+    readme: String,
+    #[serde(default)]
+    beta: bool,
 }
 
 /// Why this version of Ledge is outside a plugin's range, or nothing if it is inside.
@@ -193,6 +201,11 @@ fn key_ok(s: &str) -> bool {
 /// Text from a stranger's list, without characters that hide or reorder what is shown.
 fn plain(s: &str, max: usize) -> String {
     s.chars().filter(|c| c.is_alphanumeric() || " -&'’.,()%/°".contains(*c)).take(max).collect()
+}
+
+/// The same for a readme, which may have lines and ordinary punctuation. It is only ever shown as text.
+fn readable(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric() || c.is_ascii_graphic() || " \n’‘“”–—…°€£".contains(*c)).take(4000).collect::<String>().trim().into()
 }
 
 /// A plain public host name: no ports, numbers-only addresses, wildcards or local names.
@@ -310,13 +323,13 @@ fn tell_with(busy: &str, error: &str) {
     let all: Vec<Have> = HAVE.with_borrow(|h| h.clone()).into_iter().filter(usable).collect();
     let have: Vec<Value> = all
         .iter()
-        .map(|h| json!({"key": h.key, "name": h.p.name, "version": h.p.version, "height": h.p.height, "hosts": h.p.hosts, "lights": h.p.lights, "glance": h.official() && h.p.glance, "repo": h.from.repo, "net": h.official() || h.from.net, "min": h.from.min_ledge, "max": h.from.max_ledge, "misfit": h.misfit(), "icon": format!("data:image/svg+xml;base64,{}", STANDARD.encode(&h.p.icon))}))
+        .map(|h| json!({"key": h.key, "name": h.p.name, "version": h.p.version, "height": h.p.height, "hosts": h.p.hosts, "lights": h.p.lights, "glance": h.official() && h.p.glance, "repo": h.from.repo, "net": h.official() || h.from.net, "min": h.from.min_ledge, "max": h.from.max_ledge, "readme": h.from.readme, "beta": h.from.beta, "misfit": h.misfit(), "icon": format!("data:image/svg+xml;base64,{}", STANDARD.encode(&h.p.icon))}))
         .collect();
     let offers: Vec<Value> = OFFERS.with_borrow(|o| {
         o.iter()
             .map(|o| (key_for(&o.repo, &o.id), o))
             .filter(|(k, o)| all.iter().find(|h| h.key == *k).is_none_or(|h| signed::version(&o.version) > signed::version(&h.p.version)))
-            .map(|(k, o)| json!({"key": k, "name": o.name, "version": o.version, "about": o.about, "hosts": o.hosts, "lights": o.lights, "repo": o.repo, "min": o.min_ledge, "max": o.max_ledge, "misfit": o.misfit()}))
+            .map(|(k, o)| json!({"key": k, "name": o.name, "version": o.version, "about": o.about, "hosts": o.hosts, "lights": o.lights, "repo": o.repo, "min": o.min_ledge, "max": o.max_ledge, "readme": o.readme, "beta": o.beta, "misfit": o.misfit()}))
             .collect()
     });
     let looked = OFFERS.with_borrow(|o| !o.is_empty());
@@ -362,6 +375,7 @@ fn read_list(repo: &str, b: &[u8]) -> Result<Vec<Offer>, String> {
     let mut l: Vec<Offer> = l.plugins.into_iter().filter(ok).take(50).collect();
     for o in &mut l {
         o.repo = repo.into();
+        o.readme = readable(&o.readme);
         if !repo.is_empty() {
             (o.name, o.about) = (plain(&o.name, 24), plain(&o.about, 100));
         }
@@ -389,23 +403,23 @@ pub fn browse() {
         }
         on_main(move || {
             OFFERS.set(all);
-            learn_ranges();
+            learn();
             tell_with("", &wrong.join(". "));
         });
     });
 }
 
-/// Takes over the ranges the lists give for what is installed. They may have changed since.
-fn learn_ranges() {
+/// Takes over the ranges, readmes and beta marks the lists give for what is installed. They may have changed since.
+fn learn() {
     OFFERS.with_borrow(|offers| {
         HAVE.with_borrow_mut(|have| {
             for h in have {
                 let same = |o: &&Offer| o.version == h.p.version && key_for(&o.repo, &o.id) == h.key;
                 let Some(o) = offers.iter().find(same) else { continue };
-                if (&h.from.min_ledge, &h.from.max_ledge) == (&o.min_ledge, &o.max_ledge) {
+                if (&h.from.min_ledge, &h.from.max_ledge, &h.from.readme, h.from.beta) == (&o.min_ledge, &o.max_ledge, &o.readme, o.beta) {
                     continue;
                 }
-                (h.from.min_ledge, h.from.max_ledge) = (o.min_ledge.clone(), o.max_ledge.clone());
+                (h.from.min_ledge, h.from.max_ledge, h.from.readme, h.from.beta) = (o.min_ledge.clone(), o.max_ledge.clone(), o.readme.clone(), o.beta);
                 if let Err(e) = write(&folder().join(&h.key).join("from.json"), json!(h.from).to_string().as_bytes()) {
                     eprintln!("ledge: could not save: {e}");
                 }
@@ -483,13 +497,13 @@ pub fn get(key: &str) {
     tell_with(&key, "");
     std::thread::spawn(move || {
         let r = signed::fetch(&format!("{}/{}-{}.json", base(&o.repo), o.id, o.version), o.size).and_then(|b| check_package(&o, &b).map(|p| (p, b)));
-        let (repo, min_ledge, max_ledge) = (o.repo, o.min_ledge, o.max_ledge);
+        let (repo, min_ledge, max_ledge, readme, beta) = (o.repo, o.min_ledge, o.max_ledge, o.readme, o.beta);
         on_main(move || {
             let done = r.and_then(|(p, b)| {
                 let dir = folder().join(&key);
                 // An update starts without internet again if it wants other hosts than before.
                 let before = HAVE.with_borrow(|h| h.iter().find(|h| h.key == key).cloned());
-                let from = Origin { net: before.is_some_and(|h| h.from.net && h.p.hosts == p.hosts), repo, min_ledge, max_ledge };
+                let from = Origin { net: before.is_some_and(|h| h.from.net && h.p.hosts == p.hosts), repo, min_ledge, max_ledge, readme, beta };
                 let saved = write(&dir.join("from.json"), json!(from).to_string().as_bytes()).and_then(|_| write(&dir.join("plugin.json"), &b));
                 saved.map_err(|e| format!("The plugin couldn't be saved: {e}"))
             });
@@ -824,7 +838,7 @@ mod tests {
     #[test]
     fn packages_must_match_what_was_shown() {
         let b = package("");
-        let o = Offer { repo: String::new(), id: "x".into(), name: "X".into(), version: "1.0.0".into(), api: 1, about: String::new(), hosts: vec!["a.com".into()], links: vec![], lights: false, size: b.len() as u64, sha256: signed::sha256(&b), min_ledge: "0.5.0".into(), max_ledge: "0.9".into() };
+        let o = Offer { repo: String::new(), id: "x".into(), name: "X".into(), version: "1.0.0".into(), api: 1, about: String::new(), hosts: vec!["a.com".into()], links: vec![], lights: false, size: b.len() as u64, sha256: signed::sha256(&b), min_ledge: "0.5.0".into(), max_ledge: "0.9".into(), readme: String::new(), beta: false };
         assert!(check_package(&o, &b).is_ok());
         assert!(check_package(&Offer { hosts: vec![], ..o.clone() }, &b).is_err());
         assert!(check_package(&Offer { sha256: signed::sha256(b""), ..o.clone() }, &b).is_err());
@@ -834,6 +848,7 @@ mod tests {
         assert!(check_package(&Offer { lights: false, ..l.clone() }, &lit).is_err());
         assert!(check_package(&Offer { repo: "a/b".into(), ..l.clone() }, &lit).is_err(), "lights are for official plugins");
         assert!(Plugin::read(&package(",\"allow\":[\"usb\"]")).is_err(), "unknown permissions are refused");
+        assert_eq!(readable(" Hi,\u{202e}\u{7}\n- <b>“you”</b> "), "Hi,\n- <b>“you”</b>");
         assert!(read_list("", br#"{"sig":"00","body":"{\"plugins\":[]}"}"#).is_err());
         for bad in ["../x", "X", "", "a/b"] {
             assert!(!id_ok(bad) && !key_ok(bad));
