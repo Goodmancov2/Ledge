@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1
+
+- The Small and Large sizes are sharp. Text and icons are drawn at that size instead of being stretched
+- Icons at the top no longer jump when you go to the last tab, or when a plugin is added or updated
+- A refresh button in Settings > Plugins looks for new plugins and updates
+
 ## 0.7.0
 
 - When nothing else is going on, Home shows the time and date, and a small Weather if you have that plugin. Click it for the whole forecast

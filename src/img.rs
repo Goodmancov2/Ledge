@@ -75,14 +75,14 @@ pub fn thumb_from_file(path: &str, max: f64) -> Option<String> {
 
 /// Renders the SF Symbols the UI uses; it draws them as masks, so only alpha matters.
 pub fn symbols() -> serde_json::Value {
-    const NAMES: [(&str, &str); 35] = [
+    const NAMES: [(&str, &str); 36] = [
         ("music", "music.note"), ("tray", "tray"), ("clipboard", "list.clipboard"), ("timer", "timer"), ("controls", "switch.2"),
         ("gear", "gearshape"), ("pin", "pin"), ("pinned", "pin.fill"), ("x", "xmark"), ("prev", "backward.fill"),
         ("next", "forward.fill"), ("back10", "gobackward.10"), ("on10", "goforward.10"), ("play", "play.fill"), ("pause", "pause.fill"), ("search", "magnifyingglass"),
         ("awake", "cup.and.saucer.fill"), ("mute", "speaker.slash.fill"), ("volume", "speaker.wave.2.fill"),
         ("dark", "circle.lefthalf.filled"), ("shot", "camera.viewfinder"), ("color", "eyedropper"), ("sleep", "moon.fill"),
         ("alarm", "alarm"), ("text", "text.alignleft"), ("file", "doc"), ("calendar", "calendar"), ("airdrop", "square.and.arrow.up"),
-        ("trash", "trash"), ("bolt", "bolt.fill"), ("home", "house"), ("minus", "minus"), ("dockup", "arrow.up.to.line"), ("expand", "chevron.compact.down"), ("collapse", "chevron.compact.up"),
+        ("trash", "trash"), ("refresh", "arrow.clockwise"), ("bolt", "bolt.fill"), ("home", "house"), ("minus", "minus"), ("dockup", "arrow.up.to.line"), ("expand", "chevron.compact.down"), ("collapse", "chevron.compact.up"),
     ];
     let cfg = NSImageSymbolConfiguration::configurationWithPointSize_weight(40.0, unsafe { NSFontWeightMedium });
     let mut out = serde_json::Map::new();

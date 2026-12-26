@@ -558,6 +558,7 @@ pub fn show(m: &Value) {
         let p = u.page.borrow();
         let same = p.as_ref().filter(|p| p.id == id && p.glance == glance);
         if let Some(p) = same {
+            unsafe { p.web.setPageZoom(m["k"].as_f64().unwrap_or(1.0)) };
             p.web.setFrame(place(m));
         }
         same.is_some()

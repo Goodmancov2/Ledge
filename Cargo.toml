@@ -1,6 +1,6 @@
 [package]
 name = "ledge"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "A black dock at the top of the screen for macOS"
 
